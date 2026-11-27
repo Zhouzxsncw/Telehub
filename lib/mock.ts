@@ -1,26 +1,5 @@
 export type EventTag = "cmd" | "state" | "sys" | "warn";
 
-export type TelemetryEvent = {
-  time: string;
-  tag: EventTag;
-  text: string;
-};
-
-export const TELEOP_EVENTS: TelemetryEvent[] = [
-  { time: "16:24:31.208", tag: "cmd", text: "seq 1024 · base vx 0.20 · wz 0.00 · arm both Δz +0.03" },
-  { time: "16:24:31.196", tag: "state", text: "lastCmd 1023 · 60Hz · estop false · 29 joints" },
-  { time: "16:24:30.881", tag: "sys", text: "camera head_cam 已订阅 (local_render)" },
-  { time: "16:24:30.774", tag: "sys", text: "控制令牌签发成功，剩余 4m52s" },
-  { time: "16:24:30.662", tag: "warn", text: "视频延迟 88ms，超过建议阈值 80ms" },
-  { time: "16:24:30.120", tag: "sys", text: "手柄 Xbox Wireless Controller 已连接" },
-  { time: "16:24:29.998", tag: "sys", text: "会话 s_7f31 建立 · device sim-01 · operator demo" },
-  { time: "16:24:29.642", tag: "cmd", text: "seq 1019 · base vx 0.18 · wz -0.02 · arm both Δz 0.00" },
-  { time: "16:24:29.630", tag: "state", text: "lastCmd 1018 · 60Hz · estop false · battery 78%" },
-  { time: "16:24:29.401", tag: "warn", text: "右臂接近关节限位 87%，速度档已自动降一档" },
-  { time: "16:24:29.220", tag: "sys", text: "camera scene_cam 已订阅 (local_render)" },
-  { time: "16:24:28.980", tag: "sys", text: "控制令牌已刷新 · 有效期 5m00s" },
-];
-
 export type RunStatus = "running" | "queued" | "done" | "failed";
 
 export type Run = {
@@ -171,28 +150,6 @@ export const BASE_IMAGES: BaseImage[] = [
     channel: "rc",
   },
 ];
-
-export type Device = {
-  id: string;
-  model: string;
-  kind: "仿真" | "真机";
-  state: "空闲" | "占用" | "租约";
-  holder: string;
-};
-
-export const DEVICES: Device[] = [
-  { id: "sim-01", model: "G1 + Dex3-1", kind: "仿真", state: "占用", holder: "run_2f81" },
-  { id: "sim-02", model: "G1 + Dex3-1", kind: "仿真", state: "空闲", holder: "—" },
-  { id: "real-g1-02", model: "G1 + Dex3-1", kind: "真机", state: "租约", holder: "排队 2" },
-];
-
-export const TELEOP_SESSION = {
-  id: "s_7f31",
-  device: "sim-01",
-  deviceModel: "G1 + Dex3-1",
-  tokenLeft: "4m52s",
-  recording: "00:42",
-};
 
 export type ComputePlan = {
   id: string;

@@ -1,12 +1,14 @@
 import { cookies } from "next/headers";
+import type { Role } from "@/lib/contract/types";
 
 export type Session = {
   name: string;
   initials: string;
-  role: "admin" | "operator";
+  role: Role;
 };
 
 const SESSION_COOKIE = "telehub_session";
+const ROLE_COOKIE = "telehub_role";
 
 function initialsOf(name: string) {
   const trimmed = name.trim();
@@ -18,11 +20,18 @@ function initialsOf(name: string) {
   return trimmed.slice(0, 2).toUpperCase();
 }
 
+function parseRole(raw: string | undefined): Role {
+  if (raw === "admin" || raw === "operator" || raw === "viewer") return raw;
+  return "operator";
+}
+
 export async function getSession(): Promise<Session | null> {
   const store = await cookies();
   const name = store.get(SESSION_COOKIE)?.value;
   if (!name) return null;
-  return { name, initials: initialsOf(name), role: "admin" };
+  const role = parseRole(store.get(ROLE_COOKIE)?.value);
+  return { name, initials: initialsOf(name), role };
 }
 
 export const sessionCookie = SESSION_COOKIE;
+export const roleCookie = ROLE_COOKIE;

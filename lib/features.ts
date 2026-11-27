@@ -7,4 +7,8 @@ export const FEATURES = {
   computePlanPicker: false,
   /** 真机遥操时选择运行时镜像（遥操执行器由平台提供，镜像只在提交策略时需要） */
   runtimeImagePicker: false,
+  /** 云仿真（B headless MuJoCo 状态驱动渲染） */
+  remoteSim: true,
+  /** 数采 / 评测占位页 */
+  dataPages: false,
 } as const;

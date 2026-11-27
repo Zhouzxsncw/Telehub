@@ -1,7 +1,6 @@
 import type { CSSProperties } from "react";
 import { Fragment } from "react";
 import Link from "next/link";
-import Robot from "@/components/teleop/Robot";
 import RunActions from "@/components/tasks/RunActions";
 import RunTabs from "@/components/tasks/RunTabs";
 import { RUNS } from "@/lib/mock";
@@ -86,7 +85,6 @@ export default async function RunDetailPage({
                 <div className="horizon" />
                 <div className="crate a" />
                 <div className="crate b" />
-                <Robot />
                 <div className="vignette" />
                 <div className="cam-label">
                   <span className="dot" />
@@ -107,7 +105,6 @@ export default async function RunDetailPage({
                 <div className="pip">
                   <div className="scene" />
                   <div className="floor" />
-                  <Robot />
                   <div className="vignette" />
                   <div className="cam-label">
                     <span className="dot" />

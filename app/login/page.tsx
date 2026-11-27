@@ -48,6 +48,14 @@ export default async function LoginPage({
               required
             />
           </label>
+          <label>
+            角色（演示）
+            <select name="role" defaultValue="operator" className="input">
+              <option value="operator">operator（可遥操）</option>
+              <option value="admin">admin（管理员）</option>
+              <option value="viewer">viewer（仅旁观只读）</option>
+            </select>
+          </label>
           <button type="submit">登录</button>
         </form>
 

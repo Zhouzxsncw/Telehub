@@ -2,20 +2,22 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { moduleForPath } from "@/lib/modules";
-import EstopButton from "./EstopButton";
 import WalletWidget from "@/components/wallet/WalletWidget";
 import { FEATURES } from "@/lib/features";
+import { moduleForPath } from "@/lib/modules";
+import EstopButton from "./EstopButton";
 
 export default function TopBar({
   user,
 }: {
-  user: { name: string; initials: string };
+  user: { name: string; initials: string; role?: string };
 }) {
   const pathname = usePathname();
   const mod = moduleForPath(pathname);
   const isTeleop = mod?.id === "teleop";
   const runId = pathname.startsWith("/m/tasks/run_") ? pathname.split("/").pop() : null;
+  const envName = process.env.NEXT_PUBLIC_ENV_NAME || "dev";
+  const isMock = process.env.NEXT_PUBLIC_MOCK === "1";
 
   return (
     <header className="topbar">
@@ -39,19 +41,19 @@ export default function TopBar({
 
       <span className="device-chip">
         <span className="dot live" style={{ color: "var(--ok)" }} />
-        演示环境
+        {envName}
       </span>
 
-      <span className="chip">
-        {isTeleop ? "遥操工作区" : "演示会话"}
-      </span>
+      <span className="chip">{isTeleop ? "遥操工作区" : "平台控制台"}</span>
 
       <div className="top-right">
-        <span className="demo-tag">演示数据</span>
+        {isMock && <span className="demo-tag">MOCK</span>}
         {FEATURES.billing && <WalletWidget />}
-        <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>
-          local
-        </span>
+        {user.role && (
+          <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>
+            {user.role}
+          </span>
+        )}
         <span className="avatar" title={user.name}>
           {user.initials}
         </span>

@@ -1,3 +1,5 @@
+import { FEATURES } from "./features";
+
 export type ModuleId =
   | "teleop"
   | "collect"
@@ -15,11 +17,15 @@ export type PlatformModule = {
 
 export const MODULES: PlatformModule[] = [
   { id: "teleop", label: "遥操", href: "/m/teleop" },
-  { id: "collect", label: "数采", href: "/m/collect" },
-  { id: "eval", label: "评测", href: "/m/eval" },
+  ...(FEATURES.dataPages
+    ? [
+        { id: "collect" as const, label: "数采", href: "/m/collect" },
+        { id: "eval" as const, label: "评测", href: "/m/eval" },
+      ]
+    : []),
   { id: "assets", label: "资产", href: "/m/assets" },
   { id: "tasks", label: "任务", href: "/m/tasks" },
-  { id: "devices", label: "设备", href: "/m/devices" },
+  { id: "devices", label: "工位", href: "/m/devices" },
 ];
 
 export const SYSTEM_MODULES: PlatformModule[] = [

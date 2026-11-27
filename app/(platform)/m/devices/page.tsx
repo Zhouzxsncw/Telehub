@@ -1,63 +1,93 @@
-import Link from "next/link";
-import { DEVICES } from "@/lib/mock";
+"use client";
 
-export default function DevicesPage() {
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { stationsApi } from "@/lib/api/stations";
+import type { Station } from "@/lib/contract/types";
+
+export default function StationsPage() {
+  const [stations, setStations] = useState<Station[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const load = () => {
+    setLoading(true);
+    setError("");
+    stationsApi
+      .list()
+      .then((list) => setStations(list))
+      .catch((err) => setError(err instanceof Error ? err.message : "无法连接到平台服务器 A"))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
   return (
     <div className="page">
       <div className="page-head">
-        <h1>设备</h1>
-        <p>仿真实例与真机 · 租约由 B 端管理面维护</p>
+        <h1>工位</h1>
+        <p>机器人 + 场景 + 全景 + 边缘节点（B）一并互斥，由平台服务器 A 调度</p>
         <div className="sp">
-          <Link className="btn" href="/m/tasks">
-            查看任务占用
+          <button type="button" className="btn" onClick={load}>
+            刷新
+          </button>
+          <Link className="btn primary" href="/m/teleop">
+            进入遥操
           </Link>
         </div>
       </div>
 
-      <div className="table">
-        <div
-          className="tr head"
-          style={{ gridTemplateColumns: "110px 1fr 70px 90px 1fr" }}
-        >
-          <span>设备</span>
-          <span>型号</span>
-          <span>类型</span>
-          <span>状态</span>
-          <span>占用</span>
+      {loading ? (
+        <p className="prepare-note">正在查询工位状态…</p>
+      ) : error ? (
+        <p className="wallet-warn">{error}</p>
+      ) : (
+        <div className="route-grid">
+          {stations.map((st) => (
+            <div className="panel" key={st.id}>
+              <div className="panel-head">
+                <span className="mono">{st.id}</span>
+                <span className="sp">
+                  <span className={`pill ${st.status === "idle" ? "done" : "running"}`}>
+                    <span className="dot" />
+                    {st.status === "idle" ? "空闲" : st.status === "busy" ? "占用" : st.status}
+                  </span>
+                </span>
+              </div>
+              <div className="panel-body">
+                <div className="kv">
+                  <span>场景</span>
+                  <b>{st.scene}</b>
+                  <span>机器人</span>
+                  <b>{st.robotModel}</b>
+                  <span>位置</span>
+                  <b>{st.location}</b>
+                  <span>在线 / FSM</span>
+                  <b className="mono">
+                    {st.robot.online ? "在线" : "离线"} · {st.robot.fsm ?? "—"}
+                  </b>
+                  <span>电量</span>
+                  <b className="mono">
+                    {st.robot.battery != null ? `${Math.round(st.robot.battery * 100)}%` : "—"}
+                  </b>
+                  <span>占用人</span>
+                  <b className="mono">{st.holder ?? "—"}</b>
+                </div>
+                <div style={{ marginTop: 12 }}>
+                  <Link
+                    className="btn primary block"
+                    href={`/m/teleop?route=real&station=${encodeURIComponent(st.id)}`}
+                  >
+                    去遥操
+                  </Link>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
-        {DEVICES.map((d) => (
-          <div
-            key={d.id}
-            className="tr"
-            style={{ gridTemplateColumns: "110px 1fr 70px 90px 1fr" }}
-          >
-            <span className="name mono">{d.id}</span>
-            <span className="dim">{d.model}</span>
-            <span className="dim">{d.kind}</span>
-            <span>
-              <span
-                className={`pill ${d.state === "空闲" ? "done" : d.state === "占用" ? "running" : "queued"}`}
-              >
-                <span className="dot" />
-                {d.state}
-              </span>
-            </span>
-            <span className="dim mono" style={{ fontSize: 10.5 }}>
-              {d.holder}
-            </span>
-          </div>
-        ))}
-      </div>
-
-      <p
-        style={{
-          marginTop: 12,
-          fontSize: 10.5,
-          color: "var(--muted)",
-        }}
-      >
-        租约申请、释放与真机安全联锁在管理面接入后启用；当前页面用于核对设备与占用关系。
-      </p>
+      )}
     </div>
   );
 }
