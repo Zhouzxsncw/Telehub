@@ -1,11 +1,12 @@
 {
   "name": "telehub-web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "mock": "node scripts/mock-a.mjs",
     "predev": "node scripts/copy-mujoco.mjs",
     "prebuild": "node scripts/copy-mujoco.mjs"
   },
