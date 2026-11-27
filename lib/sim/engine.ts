@@ -59,7 +59,6 @@ export class SimEngine {
     this.vfs = vfs;
     this.model = model;
     this.data = new mj.MjData(model);
-    // Forward kinematics is needed before reading any body xpos.
     mj.mj_forward(model, this.data);
     this.scene = new mj.MjvScene(model, 4000);
     this.option = new mj.MjvOption();
@@ -103,15 +102,86 @@ export class SimEngine {
     }
   }
 
-  step(dtSeconds: number, targets: number[]): void {
-    if (this.stats.nu === 0) {
-      this.mj.mj_step(this.model, this.data);
-      return;
+  get qpos(): Float64Array {
+    return this.data.qpos as Float64Array;
+  }
+
+  get qvel(): Float64Array {
+    return this.data.qvel as Float64Array;
+  }
+
+  setQpos(index: number, values: ArrayLike<number>): void {
+    const q = this.data.qpos as Float64Array;
+    const len = Math.min(values.length, q.length - index);
+    for (let i = 0; i < len; i++) {
+      q[index + i] = values[i];
     }
+  }
+
+  zeroQvel(from: number, count: number): void {
+    const qv = this.data.qvel as Float64Array;
+    const end = Math.min(qv.length, from + count);
+    for (let i = Math.max(0, from); i < end; i++) {
+      qv[i] = 0;
+    }
+  }
+
+  forward(): void {
+    this.mj.mj_forward(this.model, this.data);
+  }
+
+  ctrl(i: number, v: number): void {
+    if (i < 0 || i >= this.stats.nu) return;
+    this.data.ctrl[i] = v;
+  }
+
+  qpos0(): number[] {
+    return Array.from(this.model.qpos0 as ArrayLike<number>);
+  }
+
+  actuatorNames(): string[] {
+    const names: string[] = [];
+    for (let i = 0; i < this.stats.nu; i++) {
+      try {
+        names.push(String(this.model.actuator(i).name ?? ""));
+      } catch {
+        names.push("");
+      }
+    }
+    return names;
+  }
+
+  jointQposAdr(name: string): number {
+    for (let i = 0; i < this.stats.njnt; i++) {
+      try {
+        const j = this.model.joint(i);
+        if (String(j.name ?? "") === name) {
+          return Number(this.model.jnt_qposadr[i]);
+        }
+      } catch {
+        /* skip */
+      }
+    }
+    return -1;
+  }
+
+  freeJointQposAdr(): number {
+    const jntType = this.model.jnt_type as ArrayLike<number> | undefined;
+    const adr = this.model.jnt_qposadr as ArrayLike<number> | undefined;
+    if (!jntType || !adr) return -1;
+    for (let i = 0; i < this.stats.njnt; i++) {
+      if (Number(jntType[i]) === 0) return Number(adr[i]);
+    }
+    return -1;
+  }
+
+  step(dtSeconds: number, targets?: number[]): void {
     const ts = this.stats.timestep || 0.004;
     const steps = Math.max(1, Math.min(20, Math.round(Math.min(dtSeconds, 0.05) / ts)));
-    for (let i = 0; i < this.stats.nu; i++) {
-      this.data.ctrl[i] = targets[i] ?? 0;
+    if (targets && this.stats.nu > 0) {
+      for (let i = 0; i < this.stats.nu; i++) {
+        this.data.ctrl[i] = targets[i] ?? 0;
+      }
     }
     for (let s = 0; s < steps; s++) {
       this.mj.mj_step(this.model, this.data);
