@@ -1,9 +1,10 @@
 "use client";
 
-import { useGamepad } from "@/components/teleop/useGamepad";
+import { useInput } from "@/lib/input/useInput";
 
 export default function StatusBar() {
-  const pad = useGamepad(150);
+  const { snapshot } = useInput();
+  const pad = snapshot.pad ?? { connected: false };
 
   return (
     <footer className="statusbar">
@@ -23,12 +24,9 @@ export default function StatusBar() {
       <span className="status-chip">
         视频 <b>—</b>
       </span>
-      <span className="status-chip">
-        GPU 池 <b className="accent">3/8</b> 空闲
-      </span>
       <span className="sp" />
       <span className="status-chip mono" style={{ fontSize: 10 }}>
-        web 0.1.0 · contract v1
+        web 0.1.0 · contract v2
       </span>
     </footer>
   );

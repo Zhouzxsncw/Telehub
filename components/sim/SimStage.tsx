@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { ExpandIcon } from "@/components/shell/icons";
 import { publishSimSnapshot, resetSimSnapshot } from "@/lib/sim/bus";
 import { SimEngine, type SimAssetFiles, type SimStats } from "@/lib/sim/engine";
+import { inputSampler } from "@/lib/input/sampler";
 
 type Status = "loading" | "ready" | "error";
 
@@ -31,6 +32,7 @@ export default function SimStage({
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
+    inputSampler.start();
     let cancelled = false;
     let raf = 0;
     let engine: SimEngine | null = null;
@@ -309,8 +311,7 @@ export default function SimStage({
           lastTime = now;
 
           let armed = false;
-          const pads = navigator.getGamepads?.() ?? [];
-          const pad = Array.from(pads).find((p): p is Gamepad => !!p && p.connected);
+          const pad = inputSampler.getSnapshot().pad;
           if (!pad && e.stats.nu > 0) {
             const rate = 1.2;
             const kx = (keys.has("d") ? 1 : 0) - (keys.has("a") ? 1 : 0);
@@ -439,6 +440,7 @@ export default function SimStage({
       cancelled = true;
       cancelAnimationFrame(raf);
       observer?.disconnect();
+      inputSampler.stop();
       if (observerSnapshotKeys) {
         window.removeEventListener("keydown", observerSnapshotKeys.onKeyDown);
         window.removeEventListener("keyup", observerSnapshotKeys.onKeyUp);

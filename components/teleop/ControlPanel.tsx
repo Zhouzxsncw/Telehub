@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useGamepad } from "./useGamepad";
+import { useInput } from "@/lib/input/useInput";
 
 const SPEEDS = ["慢", "中", "快"];
 const ARMS = ["左", "右", "双臂"];
@@ -21,7 +21,8 @@ export default function ControlPanel({
   mode?: "sim" | "real";
   active?: boolean;
 }) {
-  const pad = useGamepad(100);
+  const { snapshot } = useInput();
+  const pad = snapshot.pad ?? { connected: false, buttons: [] };
   const [speed, setSpeed] = useState("中");
   const [arm, setArm] = useState("右");
 

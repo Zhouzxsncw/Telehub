@@ -1,22 +1,11 @@
 "use client";
 
-import { useGamepad } from "@/components/teleop/useGamepad";
-
-const MAPPING: [string, string][] = [
-  ["左摇杆 ↑↓", "底盘前进 / 后退"],
-  ["左摇杆 ←→", "底盘左 / 右转"],
-  ["右摇杆 ↑↓", "手臂末端前后"],
-  ["右摇杆 ←→", "手臂末端左右"],
-  ["RT / LT", "手臂末端升 / 降"],
-  ["LB 按住", "使能（deadman）"],
-  ["RB", "切换控制臂（左 / 右 / 双臂）"],
-  ["D-pad ↑↓", "夹爪开 / 合"],
-  ["Y 长按 1s", "急停"],
-  ["Menu", "释放控制权"],
-];
+import { MAPPING } from "@/lib/input/mapping";
+import { useInput } from "@/lib/input/useInput";
 
 export default function GamepadPage() {
-  const pad = useGamepad(80);
+  const { snapshot, intent } = useInput();
+  const pad = snapshot.pad ?? { connected: false, id: "", axes: [0, 0, 0, 0], buttons: [] };
 
   return (
     <div className="page">
@@ -30,6 +19,15 @@ export default function GamepadPage() {
           </span>
         </div>
       </div>
+
+      <section className="panel" style={{ marginBottom: 14 }}>
+        <div className="panel-head">TeleopIntent</div>
+        <div className="panel-body kv">
+          <span>速度</span><b className="mono">vx {intent.loco.vx.toFixed(3)} · vy {intent.loco.vy.toFixed(3)} · wz {intent.loco.wz.toFixed(3)}</b>
+          <span>状态</span><b>{intent.deadman ? "deadman 已按下" : "deadman 未按下"} · 速度档 {intent.speedLevel + 1}</b>
+          <span>事件</span><b className="mono">{intent.events.join(", ") || "—"}</b>
+        </div>
+      </section>
 
       <div className="pad-grid">
         <section className="panel">
