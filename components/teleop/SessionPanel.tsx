@@ -1,16 +1,45 @@
 "use client";
 
-import { useState } from "react";
-import { TELEOP_SESSION } from "@/lib/mock";
+import { useEffect, useState } from "react";
+import { teleop, useTeleop } from "@/lib/teleop/store";
+
+function fmt(sec: number) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
 
 export default function SessionPanel({
-  active = true,
-  device,
+  readOnly = false,
+  onEnd,
 }: {
-  active?: boolean;
-  device?: string;
+  readOnly?: boolean;
+  onEnd?: () => void;
 }) {
-  const [released, setReleased] = useState(false);
+  const store = useTeleop();
+  const [elapsed, setElapsed] = useState(0);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+
+  const startedAt = store.stats.startedAt;
+  useEffect(() => {
+    if (!startedAt) {
+      setElapsed(0);
+      return;
+    }
+    const tick = () => setElapsed(Math.max(0, (Date.now() - startedAt) / 1000));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+
+  const active = store.session.state !== "idle" && store.session.state !== "ended";
+
+  const toggleControl = () => {
+    const t = teleop.getTransport();
+    if (!t || readOnly) return;
+    if (store.control.you) t.releaseControl();
+    else t.requestControl();
+  };
 
   return (
     <section className="panel">
@@ -25,40 +54,66 @@ export default function SessionPanel({
       </div>
       <div className="panel-body">
         <div className="kv">
-          <span>设备</span>
-          <b className="mono">{device ?? TELEOP_SESSION.device}</b>
-          <span>令牌</span>
-          <b
-            className="mono"
-            style={{ color: active ? "var(--warn)" : "var(--muted)" }}
-          >
-            {active ? TELEOP_SESSION.tokenLeft : "—"}
-          </b>
-          <span>录制</span>
-          <b className="mono">{active ? TELEOP_SESSION.recording : "—"}</b>
+          <span>会话</span>
+          <b className="mono">{store.session.id ?? "—"}</b>
+          <span>工位 / 模型</span>
+          <b className="mono">{store.session.stationId ?? store.hello?.model ?? "—"}</b>
+          <span>状态</span>
+          <b className="mono">{store.session.state}</b>
+          <span>已用时长</span>
+          <b className="mono">{startedAt ? fmt(elapsed) : "—"}</b>
+          <span>控制权</span>
+          <b>{store.control.you ? "已持有" : store.control.holder ?? "未持有"}</b>
         </div>
 
-        {!active ? (
-          <button className="btn block" style={{ marginTop: 10 }} disabled>
-            未创建会话
-          </button>
-        ) : (
-          <>
-            {released && (
-              <div className="state-pill pending">
-                <span className="dot" />
-                已释放控制权
-                <small>只读</small>
-              </div>
-            )}
+        {active && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
             <button
-              className={released ? "btn primary block" : "btn block"}
-              style={{ marginTop: 10 }}
-              onClick={() => setReleased((v) => !v)}
+              type="button"
+              className={store.control.you ? "btn block" : "btn primary block"}
+              disabled={readOnly}
+              onClick={toggleControl}
             >
-              {released ? "重新申请控制权" : "释放控制权"}
+              {readOnly
+                ? "只读角色 (viewer)"
+                : store.control.you
+                  ? "释放控制权"
+                  : "申请控制权"}
             </button>
-          </>
+
+            {onEnd &&
+              (confirmEnd ? (
+                <div className="lease-actions">
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    style={{ flex: 1 }}
+                    onClick={() => setConfirmEnd(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      setConfirmEnd(false);
+                      onEnd();
+                    }}
+                  >
+                    确认结束
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn danger block"
+                  onClick={() => setConfirmEnd(true)}
+                >
+                  结束会话
+                </button>
+              ))}
+          </div>
         )}
       </div>
     </section>
