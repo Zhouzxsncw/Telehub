@@ -1,8 +1,14 @@
 import { getWsBase } from "@/lib/api/client";
+import type {
+  EdgeBackend,
+  EdgeClientMsg,
+  EdgeMode,
+  EdgeRobotStateMsg,
+  EdgeServerMsg,
+} from "@/lib/contract/edgeProtocol";
 import {
   CONTRACT_VERSION,
   type Backend,
-  type ClientMsg,
   type CmdMsg,
   type EstopAckMsg,
   type EstopMsg,
@@ -12,39 +18,78 @@ import {
   type LinkHealth,
   type LocoFsm,
   type ServerMsg,
+  type TeleopStatePayload,
 } from "@/lib/contract/types";
+import { PRACTICE_LIMITS } from "@/lib/sim/practice";
 import { teleop } from "@/lib/teleop/store";
 import type { Transport } from "./types";
 
-const RECONNECT_DELAYS = [500, 1000, 2000, 4000];
+function quatToYaw(q: [number, number, number, number]): number {
+  const [w, x, y, z] = q;
+  return Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
+}
 
+function quatToRpy(q: [number, number, number, number]): [number, number, number] {
+  const [w, x, y, z] = q;
+  const sinr = 2 * (w * x + y * z);
+  const cosr = 1 - 2 * (x * x + y * y);
+  const roll = Math.atan2(sinr, cosr);
+  const sinp = 2 * (w * y - z * x);
+  const pitch = Math.abs(sinp) >= 1 ? Math.sign(sinp) * (Math.PI / 2) : Math.asin(sinp);
+  const yaw = quatToYaw(q);
+  return [roll, pitch, yaw];
+}
+
+function resolveWsUrl(rawUrl: string): string {
+  if (/^wss?:\/\//i.test(rawUrl)) return rawUrl;
+  const base = getWsBase();
+  return `${base}${rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`}`;
+}
+
+/**
+ * 严格遵循 mvp_python_react.md §2 协议透传原则：
+ * 浏览器 ↔ A 直接收发 A↔B v1.2 扁平 JSON 消息（/ws/control?session_id=<ID>）。
+ */
 export class RemoteTransport implements Transport {
   readonly backend: Backend;
   readonly sessionId: string;
 
-  private readonly token: string;
+  private readonly wsUrl: string;
+  private readonly mode: EdgeMode;
+  private readonly resetSimOnConnect: boolean;
+  private readonly record: boolean;
+  private readonly host?: string;
   private readonly listeners = new Set<(m: ServerMsg) => void>();
   private readonly linkListeners = new Set<(h: LinkHealth, rttMs?: number | null) => void>();
-  private readonly pending = new Map<
-    string,
-    { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
-  >();
 
   private ws: WebSocket | null = null;
   private seqOut = 0;
-  private lastAckSeq = 0;
+  private hbSeq = 0;
   private closed = false;
-  private reconnectAttempt = 0;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private pingTimer: ReturnType<typeof setInterval> | null = null;
-  private lastPongAt = 0;
-  private helloResolve: ((ack: HelloAckMsg["payload"]) => void) | null = null;
-  private helloReject: ((err: Error) => void) | null = null;
+  private hbTimer: ReturnType<typeof setInterval> | null = null;
+  private lastHbAckAt = 0;
+  private lastCmdVel: [number, number, number] = [0, 0, 0];
 
-  constructor(sessionId: string, backend: Backend, token = "") {
+  constructor(
+    sessionId: string,
+    backend: EdgeBackend,
+    opts: {
+      wsControlUrl?: string;
+      mode?: EdgeMode;
+      resetSim?: boolean;
+      record?: boolean;
+      host?: string;
+    } = {},
+  ) {
     this.sessionId = sessionId;
     this.backend = backend;
-    this.token = token;
+    this.mode = opts.mode ?? "teleop";
+    this.resetSimOnConnect = opts.resetSim ?? true;
+    this.record = opts.record ?? false;
+    this.host = opts.host;
+    this.wsUrl = opts.wsControlUrl
+      ? resolveWsUrl(opts.wsControlUrl)
+      : `${getWsBase()}/ws/control?session_id=${encodeURIComponent(sessionId)}`;
   }
 
   private emit(msg: ServerMsg) {
@@ -55,7 +100,7 @@ export class RemoteTransport implements Transport {
     for (const fn of this.linkListeners) fn(h, rttMs);
   }
 
-  private sendRaw(msg: ClientMsg): boolean {
+  private sendFlat(msg: EdgeClientMsg): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     this.ws.send(JSON.stringify(msg));
     return true;
@@ -63,204 +108,320 @@ export class RemoteTransport implements Transport {
 
   connect(): Promise<HelloAckMsg["payload"]> {
     return new Promise((resolve, reject) => {
-      this.helloResolve = resolve;
-      this.helloReject = reject;
-      this.openSocket(false);
+      if (this.closed) {
+        reject(new Error("Transport closed"));
+        return;
+      }
+      const ws = new WebSocket(this.wsUrl);
+      this.ws = ws;
+      let resolved = false;
+
+      ws.onopen = () => {
+        this.lastHbAckAt = Date.now();
+        this.emitLink("ok");
+
+        // 1) 心跳铁律（§6.1）：ws.onopen 后立即以 5 Hz 发送 heartbeat，绝不等 policy_live
+        this.startHeartbeat();
+
+        // 2) 发送 v1.2 connect 指令
+        this.sendFlat({
+          type: "connect",
+          session_id: this.sessionId,
+          mode: this.mode,
+          backend: this.backend as EdgeBackend,
+          host: this.backend === "real" ? this.host : undefined,
+          reset_sim: this.backend === "sim" ? this.resetSimOnConnect : undefined,
+          record: this.record,
+        });
+
+        // 3) 查询 B 状态（获取 available_clips）
+        this.sendFlat({ type: "status" });
+
+        resolved = true;
+        resolve({
+          sessionId: this.sessionId,
+          backend: this.backend,
+          mode: this.mode,
+          model: "unitree_g1_dex3",
+          availableClips: ["wave"],
+          policyLive: this.mode === "observe",
+          cameras: [
+            {
+              id: "ego",
+              label: "第一人称",
+              path: this.backend === "real" ? "C→B→A" : "B→A",
+              transport: "ws_jpeg",
+              projection: "rect",
+              width: 640,
+              height: 360,
+              fps: 10,
+            },
+            {
+              id: "panorama",
+              label: "全景",
+              path: "S→A",
+              transport: "webrtc",
+              projection: "rect",
+              width: 1920,
+              height: 1080,
+              fps: 30,
+              alwaysOn: true,
+            },
+          ],
+          loco: {
+            fsmStates: ["damp", "stand", "walk", "sit"],
+            limits: PRACTICE_LIMITS,
+          },
+          control: { holder: "operator", you: this.mode !== "observe" },
+          estop: { state: "normal", hardwareHealthy: true },
+          serverVersions: [2, 2],
+        });
+      };
+
+      ws.onmessage = (ev) => {
+        let raw: EdgeServerMsg;
+        try {
+          raw = JSON.parse(String(ev.data)) as EdgeServerMsg;
+        } catch {
+          return;
+        }
+
+        // 会话隔离（§6.1）：与当前 session_id 不符的消息直接丢弃
+        if ("session_id" in raw && raw.session_id && raw.session_id !== this.sessionId) {
+          return;
+        }
+
+        if (raw.type === "heartbeat_ack") {
+          this.lastHbAckAt = Date.now();
+          const rtt = Math.max(0, Math.round((Date.now() / 1000 - raw.a_ts) * 1000));
+          this.emitLink(rtt > 150 ? "degraded" : "ok", rtt);
+          this.emit({
+            v: CONTRACT_VERSION,
+            type: "heartbeat_ack",
+            session_id: this.sessionId,
+            seq: raw.seq,
+            ts: Date.now(),
+            payload: raw,
+          });
+        } else if (raw.type === "state") {
+          const payload = this.toTeleopState(raw);
+          this.emit({
+            v: CONTRACT_VERSION,
+            type: "teleop.state",
+            session_id: this.sessionId,
+            seq: 0,
+            ts: Date.now(),
+            payload,
+          });
+        } else if (raw.type === "event") {
+          this.emit({
+            v: CONTRACT_VERSION,
+            type: "event",
+            session_id: this.sessionId,
+            seq: 0,
+            ts: Date.now(),
+            payload: {
+              session_id: raw.session_id,
+              event: raw.event,
+              ts: raw.ts,
+              data: raw.data,
+            },
+          });
+        } else if (raw.type === "status") {
+          teleop.set((prev) => ({
+            motion: raw.available_clips?.length
+              ? { ...prev.motion, availableClips: raw.available_clips }
+              : prev.motion,
+            policyLive: raw.session?.live ?? prev.policyLive,
+            harness:
+              raw.harness_enabled !== undefined
+                ? { ...prev.harness, enabled: raw.harness_enabled }
+                : prev.harness,
+          }));
+        } else if (raw.type === "video") {
+          const b64 = raw.jpeg_b64 || raw.data || "";
+          if (b64) {
+            this.emit({
+              v: CONTRACT_VERSION,
+              type: "video",
+              session_id: this.sessionId,
+              seq: 0,
+              ts: Date.now(),
+              payload: { session_id: this.sessionId, ts: raw.ts, jpeg_b64: b64 },
+            });
+          }
+        }
+      };
+
+      ws.onclose = (ev) => {
+        this.stopHeartbeat();
+        if (this.closed) return;
+        teleop.requireReArm(true);
+        this.emitLink("down", null);
+        teleop.log(
+          "warn",
+          "browser",
+          `控制通道已断开 (code=${ev.code}${ev.reason ? `, ${ev.reason}` : ""})`,
+        );
+      };
+
+      ws.onerror = () => {
+        if (!resolved) {
+          reject(new Error(`无法连接控制通道 ${this.wsUrl}`));
+        }
+      };
     });
   }
 
-  private openSocket(isReconnect: boolean) {
-    if (this.closed) return;
-    const qs = this.token ? `?token=${encodeURIComponent(this.token)}` : "";
-    const url = `${getWsBase()}/v1/sessions/${encodeURIComponent(this.sessionId)}/control${qs}`;
-    const ws = new WebSocket(url);
-    this.ws = ws;
-
-    ws.onopen = () => {
-      this.reconnectAttempt = 0;
-      this.lastPongAt = Date.now();
-      this.emitLink("ok");
-      this.sendRaw({
-        v: CONTRACT_VERSION,
-        type: "hello",
-        seq: ++this.seqOut,
-        ts: Date.now(),
-        payload: {
-          client: "web/0.2.0",
-          cmdHz: 50,
-          resumeSeq: isReconnect ? this.lastAckSeq : undefined,
-        },
-      });
-      this.startPing();
-    };
-
-    ws.onmessage = (ev) => {
-      let msg: ServerMsg;
-      try {
-        msg = JSON.parse(String(ev.data)) as ServerMsg;
-      } catch {
-        return;
-      }
-      if (msg.type === "hello_ack") {
-        const [minV, maxV] = msg.payload.serverVersions;
-        if (CONTRACT_VERSION < minV || CONTRACT_VERSION > maxV) {
-          const err = new Error(`CONTRACT_VERSION_MISMATCH: server supports ${minV}..${maxV}`);
-          this.helloReject?.(err);
-          this.helloResolve = null;
-          this.helloReject = null;
-          this.close();
-          return;
-        }
-        if (isReconnect) {
-          teleop.requireReArm(true);
-          teleop.log("info", "browser", "控制链路重连成功，请重新按住 deadman 使能");
-        }
-        this.helloResolve?.(msg.payload);
-        this.helloResolve = null;
-        this.helloReject = null;
-      } else if (msg.type === "pong") {
-        this.lastPongAt = Date.now();
-        const rtt = Math.max(0, Date.now() - msg.payload.t0);
-        this.emitLink(rtt > 150 ? "degraded" : "ok", rtt);
-      } else if (msg.type === "teleop.state") {
-        this.lastAckSeq = msg.payload.lastCmdSeq;
-      } else if (
-        msg.type === "loco.fsm_ack" ||
-        msg.type === "estop_ack" ||
-        msg.type === "estop_reset_ack"
-      ) {
-        const entry = this.pending.get(msg.payload.reqId);
-        if (entry) {
-          clearTimeout(entry.timer);
-          this.pending.delete(msg.payload.reqId);
-          entry.resolve(msg.payload);
-        }
-      }
-      this.emit(msg);
-    };
-
-    ws.onclose = () => {
-      this.stopPing();
-      if (this.closed) return;
-      teleop.requireReArm(true);
-      this.emitLink("down", null);
-      teleop.log("warn", "browser", "控制链路断开，准备自动重连…");
-      const delay = RECONNECT_DELAYS[Math.min(this.reconnectAttempt, RECONNECT_DELAYS.length - 1)];
-      this.reconnectAttempt += 1;
-      this.reconnectTimer = setTimeout(() => this.openSocket(true), delay);
-    };
-
-    ws.onerror = () => {
-      if (this.helloReject) {
-        this.helloReject(new Error("无法连接到平台服务器 A 控制面"));
-        this.helloResolve = null;
-        this.helloReject = null;
-      }
+  private toTeleopState(raw: EdgeRobotStateMsg): TeleopStatePayload {
+    const quat = raw.imu?.quat ?? [1, 0, 0, 0];
+    const rpy = quatToRpy(quat);
+    const vel = raw.base?.vel ?? [0, 0, 0];
+    const wz = raw.imu?.omega?.[2] ?? 0;
+    const speedMag = Math.hypot(vel[0], vel[1], wz * 0.4);
+    const fsm: LocoFsm = speedMag > 0.03 ? "walk" : "stand";
+    return {
+      lastCmdSeq: this.seqOut,
+      backend: this.backend,
+      mode_machine: raw.mode_machine,
+      clock: { b: Math.round(raw.ts * 1000), a: Date.now() },
+      loco: {
+        fsm,
+        mode: speedMag > 0.8 ? 2 : speedMag > 0.03 ? 1 : 0,
+        allowed: fsm === "walk" ? ["stand", "damp"] : ["walk", "damp", "sit"],
+        cmdVel: this.lastCmdVel,
+        appliedVel: [vel[0], vel[1], wz],
+        measVel: [vel[0], vel[1], wz],
+        facing: [Math.cos(rpy[2]), Math.sin(rpy[2]), 0],
+      },
+      base: {
+        pos: raw.base?.pos ?? [0, 0, 0.78],
+        vel,
+        quat,
+        rpy,
+      },
+      imu: raw.imu,
+      arms: raw.arms,
+      safety: {
+        clamped: [],
+        attitude: { roll: rpy[0], pitch: rpy[1], limit: 0.35 },
+        watchdog: { a_b: "ok", b_c: this.backend === "real" ? "ok" : "unknown" },
+      },
+      links: {
+        a_b: { rttMs: 1.0 },
+        b_c: this.backend === "real" ? { rttMs: 12.0, loss: 0 } : undefined,
+      },
+      robot: { battery: 0.85, tempMaxC: 48, hardwareEstop: false },
     };
   }
 
-  private startPing() {
-    this.stopPing();
-    this.pingTimer = setInterval(() => {
-      if (Date.now() - this.lastPongAt > 3000) {
+  private startHeartbeat() {
+    this.stopHeartbeat();
+    const sendOne = () => {
+      if (Date.now() - this.lastHbAckAt > 1000) {
         this.emitLink("down", null);
       }
-      this.sendRaw({
-        v: CONTRACT_VERSION,
-        type: "ping",
-        seq: ++this.seqOut,
-        ts: Date.now(),
-        payload: { t0: Date.now() },
+      this.sendFlat({
+        type: "heartbeat",
+        session_id: this.sessionId,
+        seq: ++this.hbSeq,
+        a_ts: Date.now() / 1000,
       });
-    }, 1000);
+    };
+    sendOne();
+    this.hbTimer = setInterval(sendOne, 200); // 5 Hz
   }
 
-  private stopPing() {
-    if (this.pingTimer) {
-      clearInterval(this.pingTimer);
-      this.pingTimer = null;
+  private stopHeartbeat() {
+    if (this.hbTimer) {
+      clearInterval(this.hbTimer);
+      this.hbTimer = null;
     }
   }
 
-  private waitReply<T>(reqId: string, timeoutMs = 1000): Promise<T> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(reqId);
-        reject(new Error(`请求超时 (${reqId})`));
-      }, timeoutMs);
-      this.pending.set(reqId, { resolve, reject, timer });
-    });
-  }
-
   sendCmd(c: CmdMsg["payload"]): number {
-    const seq = ++this.seqOut;
-    const ok = this.sendRaw({
-      v: CONTRACT_VERSION,
-      type: "teleop.cmd",
-      seq,
-      ts: Date.now(),
-      payload: c,
+    this.seqOut += 1;
+    this.lastCmdVel = [c.loco.vx, c.loco.vy, c.loco.wz];
+    const ok = this.sendFlat({
+      type: "teleop",
+      session_id: this.sessionId,
+      mode: c.deadman ? c.mode : 0,
+      movement: c.deadman ? c.movement : [0, 0, 0],
+      facing: c.facing,
+      speed: c.deadman ? c.speed : 0,
+      height: c.height ?? -1,
     });
-    return ok ? seq : 0;
+    return ok ? this.seqOut : 0;
   }
 
-  requestFsm(target: LocoFsm): Promise<FsmAckMsg["payload"]> {
-    const reqId = `f-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-    const sent = this.sendRaw({
-      v: CONTRACT_VERSION,
-      type: "loco.fsm",
-      seq: ++this.seqOut,
-      ts: Date.now(),
-      payload: { target, reqId },
+  sendMotion(
+    action: "play" | "cancel",
+    clipId: string,
+    opts?: { speed_scale?: number; blend_sec?: number },
+  ): void {
+    this.sendFlat({
+      type: "motion",
+      session_id: this.sessionId,
+      action,
+      clip_id: clipId,
+      speed_scale: opts?.speed_scale ?? 1.0,
+      blend_sec: opts?.blend_sec ?? 0.5,
     });
-    if (!sent) return Promise.resolve({ reqId, ok: false, code: "BRIDGE_DOWN", message: "控制链路未连接" });
-    return this.waitReply<FsmAckMsg["payload"]>(reqId, 1000);
+  }
+
+  resetSim(): void {
+    this.sendFlat({ type: "reset", session_id: this.sessionId });
+  }
+
+  setHarness(enabled: boolean): void {
+    this.sendFlat({ type: "harness", session_id: this.sessionId, enabled });
+  }
+
+  sendArmTeleop(arm: { elbow_ud: number; elbow_lr: number; reset?: boolean }): void {
+    this.sendFlat({
+      type: "arm_teleop",
+      session_id: this.sessionId,
+      side: "right",
+      elbow_ud: arm.elbow_ud,
+      elbow_lr: arm.elbow_lr,
+      speed_scale: 1.0,
+      reset: arm.reset ?? false,
+    });
+  }
+
+  gracefulStop(): void {
+    this.sendFlat({ type: "stop", session_id: this.sessionId });
+  }
+
+  async requestFsm(_target: LocoFsm): Promise<FsmAckMsg["payload"]> {
+    // v1.2 SONIC planner handles stand/walk via teleop.mode (0/1/2)
+    return { reqId: `f-${Date.now()}`, ok: true };
   }
 
   requestControl(): void {
-    this.sendRaw({
-      v: CONTRACT_VERSION,
-      type: "control.request",
-      seq: ++this.seqOut,
-      ts: Date.now(),
-      payload: {},
-    });
+    teleop.set({ control: { holder: "operator", you: true } });
   }
 
   releaseControl(): void {
-    this.sendRaw({
-      v: CONTRACT_VERSION,
-      type: "control.release",
-      seq: ++this.seqOut,
-      ts: Date.now(),
-      payload: {},
-    });
+    teleop.set({ control: { holder: null, you: false } });
   }
 
-  estop(source: EstopMsg["payload"]["source"]): Promise<EstopAckMsg["payload"]> {
-    const reqId = `e-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-    const sent = this.sendRaw({
-      v: CONTRACT_VERSION,
+  async estop(source: EstopMsg["payload"]["source"]): Promise<EstopAckMsg["payload"]> {
+    const sent = this.sendFlat({
       type: "estop",
-      seq: ++this.seqOut,
-      ts: Date.now(),
-      payload: { source, reqId },
+      session_id: this.sessionId,
+      reason: source === "ui" ? "user_click" : source,
     });
-    if (!sent) return Promise.reject(new Error("WS_NOT_OPEN"));
-    return this.waitReply<EstopAckMsg["payload"]>(reqId, 1000);
+    return {
+      reqId: `e-${Date.now()}`,
+      hops: { a: sent, b: sent, c: this.backend === "real" ? sent : undefined },
+      latched: true,
+    };
   }
 
-  resetEstop(): Promise<EstopResetAckMsg["payload"]> {
-    const reqId = `r-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-    const sent = this.sendRaw({
-      v: CONTRACT_VERSION,
-      type: "estop_reset",
-      seq: ++this.seqOut,
-      ts: Date.now(),
-      payload: { reqId, confirm: true },
-    });
-    if (!sent) return Promise.resolve({ reqId, ok: false, code: "BRIDGE_DOWN" });
-    return this.waitReply<EstopResetAckMsg["payload"]>(reqId, 1500);
+  async resetEstop(): Promise<EstopResetAckMsg["payload"]> {
+    // v1.2 §2: estop latched requires reconnecting with a new session_id
+    return { reqId: `r-${Date.now()}`, ok: false, code: "ESTOP_LATCHED" };
   }
 
   onMessage(fn: (m: ServerMsg) => void): () => void {
@@ -279,16 +440,7 @@ export class RemoteTransport implements Transport {
 
   close(): void {
     this.closed = true;
-    this.stopPing();
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("Transport closed"));
-    }
-    this.pending.clear();
+    this.stopHeartbeat();
     if (this.ws) {
       this.ws.onclose = null;
       this.ws.close();

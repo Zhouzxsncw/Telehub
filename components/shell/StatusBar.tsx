@@ -1,11 +1,17 @@
 "use client";
 
+import { useEffect } from "react";
 import { useInput } from "@/lib/input/useInput";
+import { scheduleIdlePreload } from "@/lib/sim/assetCache";
 import { useTeleop } from "@/lib/teleop/store";
 
 export default function StatusBar() {
   const { snapshot } = useInput();
   const store = useTeleop();
+
+  useEffect(() => {
+    scheduleIdlePreload();
+  }, []);
   const padConnected = !!snapshot.pad?.connected;
   const videoLat = store.media.ego.latencyMs ?? store.media.panorama.latencyMs;
 

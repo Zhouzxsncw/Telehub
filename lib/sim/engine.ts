@@ -1,7 +1,8 @@
 import type { MainModule } from "@mujoco/mujoco";
+import { fetchWithCache } from "./assetCache";
 
 export type AssetFile = { path: string; data: Uint8Array };
-export type SimAssetFiles = { entry: string; files: AssetFile[] };
+export type SimAssetFiles = { entry: string; files: AssetFile[]; mjb?: Uint8Array };
 
 export type SimStats = {
   nbody: number;
@@ -19,14 +20,20 @@ let runtimePromise: Promise<MainModule> | null = null;
 export function loadMujocoRuntime(): Promise<MainModule> {
   if (!runtimePromise) {
     runtimePromise = (async () => {
+      const origin = typeof globalThis.location !== "undefined" ? globalThis.location.origin : "";
       // Served from /public: the module's Node-only `import('module')`
       // cannot be resolved by the bundler.
-      const url = "/mujoco/mujoco.js";
-      const mod = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ url)) as {
-        default: (options?: unknown) => Promise<MainModule>;
-      };
+      const url = origin ? `${origin}/mujoco/mujoco.js` : "/mujoco/mujoco.js";
+      const wasmUrl = origin ? `${origin}/mujoco/mujoco.wasm` : "/mujoco/mujoco.wasm";
+      const [mod, wasmBuf] = await Promise.all([
+        import(/* webpackIgnore: true */ /* turbopackIgnore: true */ url) as Promise<{
+          default: (options?: unknown) => Promise<MainModule>;
+        }>,
+        typeof fetch === "function" ? fetchWithCache(wasmUrl).catch(() => null) : Promise.resolve(null),
+      ]);
       return mod.default({
-        locateFile: (path: string) => `/mujoco/${path}`,
+        ...(wasmBuf ? { wasmBinary: new Uint8Array(wasmBuf) } : {}),
+        locateFile: (path: string) => (origin ? `${origin}/mujoco/${path}` : `/mujoco/${path}`),
         printErr: (text: string) => {
           logBuffer.push(text);
           if (logBuffer.length > 40) logBuffer.shift();
@@ -87,11 +94,31 @@ export class SimEngine {
   static async create(files: SimAssetFiles): Promise<SimEngine> {
     const mj = await loadMujocoRuntime();
     const vfs = new mj.MjVFS();
-    for (const file of files.files) {
-      vfs.addBuffer(file.path, file.data);
-    }
     try {
-      const model = mj.MjModel.from_xml_path(files.entry, vfs);
+      let model: any;
+      if (files.mjb) {
+        try {
+          mj.FS.mkdir("/working");
+        } catch {
+          /* directory may already exist */
+        }
+        const mjbPath = "/working/model.mjb";
+        mj.FS.writeFile(mjbPath, files.mjb);
+        try {
+          model = mj.MjModel.from_binary_path(mjbPath, vfs);
+        } finally {
+          try {
+            mj.FS.unlink(mjbPath);
+          } catch {
+            /* ignore */
+          }
+        }
+      } else {
+        for (const file of files.files) {
+          vfs.addBuffer(file.path, file.data);
+        }
+        model = mj.MjModel.from_xml_path(files.entry, vfs);
+      }
       return new SimEngine(mj, vfs, model);
     } catch (err) {
       vfs.delete();

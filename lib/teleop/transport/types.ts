@@ -16,6 +16,15 @@ export interface Transport {
   readonly sessionId: string;
   connect(): Promise<HelloAckMsg["payload"]>;
   sendCmd(c: CmdMsg["payload"]): number;
+  sendMotion(
+    action: "play" | "cancel",
+    clipId: string,
+    opts?: { speed_scale?: number; blend_sec?: number },
+  ): void;
+  resetSim?(): void;
+  setHarness?(enabled: boolean): void;
+  sendArmTeleop?(arm: { elbow_ud: number; elbow_lr: number; reset?: boolean }): void;
+  gracefulStop?(): void;
   requestFsm(target: LocoFsm): Promise<FsmAckMsg["payload"]>;
   requestControl(): void;
   releaseControl(): void;

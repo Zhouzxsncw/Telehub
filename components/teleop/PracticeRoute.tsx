@@ -13,6 +13,7 @@ import {
   G1_ROBOT_STATS,
   G1_SCENE_ENTRY,
   G1_SCENE_ID,
+  G1_SCENE_MJB_URL,
   G1_SCENE_NAME,
   G1_SCENE_STATS,
   G1_SCENE_XML,
@@ -21,12 +22,13 @@ import {
 import { listStoredAssets, type AssetKind, type AssetStats } from "@/lib/sim/store";
 import { startCmdLoop } from "@/lib/teleop/loop";
 import { teleop, useTeleop } from "@/lib/teleop/store";
-import { LocalTransport } from "@/lib/teleop/transport/local";
+import { LocalTransport, type LocalProgress, type LocalSource } from "@/lib/teleop/transport/local";
 import EventLog from "./EventLog";
 import FsmBar from "./FsmBar";
 import Hud from "./Hud";
 import LinkBar from "./LinkBar";
 import LocoPanel from "./LocoPanel";
+import MotionPanel from "./MotionPanel";
 import SessionPanel from "./SessionPanel";
 import TelemetryPanel from "./TelemetryPanel";
 
@@ -95,7 +97,8 @@ export default function PracticeRoute({
   const [bundleId, setBundleId] = useState("");
   const [prepareError, setPrepareError] = useState("");
   const [prepareBusy, setPrepareBusy] = useState("");
-  const [active, setActive] = useState<{ files: SimAssetFiles; name: string } | null>(null);
+  const [bootProgress, setBootProgress] = useState("正在初始化 MuJoCo WASM…");
+  const [active, setActive] = useState<{ source: LocalSource; name: string } | null>(null);
   const [swapped, setSwapped] = useState(false);
   const [simLatency, setSimLatency] = useState(0);
   const [endedSummary, setEndedSummary] = useState<{ durationS: number; estops: number } | null>(null);
@@ -104,6 +107,25 @@ export default function PracticeRoute({
   const sceneRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const transportRef = useRef<LocalTransport | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const s = params.get("scene");
+    const r = params.get("robot");
+    const b = params.get("bundle");
+    if (s) {
+      setSource("compose");
+      setSceneId(s);
+    }
+    if (r) {
+      setSource("compose");
+      setRobotId(r);
+    }
+    if (b) {
+      setSource("bundle");
+      setBundleId(b);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -133,7 +155,22 @@ export default function PracticeRoute({
     let unsubMsg: (() => void) | null = null;
     let observer: ResizeObserver | null = null;
 
-    const transport = new LocalTransport(active.files, active.name);
+    setBootProgress("正在初始化 MuJoCo WASM…");
+    const formatProgress = (p: LocalProgress) => {
+      if (p.phase === "downloading") {
+        if (p.total && p.total > 0 && p.loaded !== undefined) {
+          const pct = Math.min(100, Math.round((p.loaded / p.total) * 100));
+          return `正在下载仿真资产… ${pct}%`;
+        }
+        return "正在下载仿真资产…";
+      }
+      if (p.phase === "compiling") return "正在加载物理模型…";
+      return "正在准备渲染场景…";
+    };
+
+    const transport = new LocalTransport(active.source, active.name, (p) => {
+      if (!cancelled) setBootProgress(formatProgress(p));
+    });
     transportRef.current = transport;
     teleop.reset(true);
     teleop.set({
@@ -161,7 +198,7 @@ export default function PracticeRoute({
         teleop.log("info", "browser", `练手沙盒就绪：${active.name}（运动学近似，不代表真机动力学）`);
 
         unsubMsg = transport.onMessage((m) => teleop.handleServerMessage(m));
-        const reader = createIntentReader({ limits: ack.loco.limits });
+        const reader = createIntentReader({ limits: ack.loco.limits, dpadControlsArm: true });
         stopLoop = startCmdLoop(transport, reader);
       })
       .catch((err) => {
@@ -200,17 +237,27 @@ export default function PracticeRoute({
         const scene = items.find((i) => i.id === sceneId && i.kind === "scene");
         const robot = items.find((i) => i.id === robotId && i.kind === "robot");
         if (!scene || !robot) return;
+        if (scene.id === G1_SCENE_ID && robot.id === G1_ROBOT_ID) {
+          setActive({
+            source: { kind: "mjb", url: G1_SCENE_MJB_URL },
+            name: `${scene.name} + ${robot.name}`,
+          });
+          return;
+        }
         const sf = await resolve(scene);
         const rf = await resolve(robot);
         if (!sf || !rf) throw new Error("资产加载失败");
         setPrepareBusy("组合场景…");
-        setActive({ files: composeSceneRobot(sf, rf), name: `${scene.name} + ${robot.name}` });
+        setActive({
+          source: { kind: "files", files: composeSceneRobot(sf, rf) },
+          name: `${scene.name} + ${robot.name}`,
+        });
       } else {
         const bundle = items.find((i) => i.id === bundleId && i.kind === "bundle");
         if (!bundle) return;
         const bf = await resolve(bundle);
         if (!bf) throw new Error("资产加载失败");
-        setActive({ files: bf, name: bundle.name });
+        setActive({ source: { kind: "files", files: bf }, name: bundle.name });
       }
     } catch (err) {
       setPrepareError(err instanceof Error ? err.message : String(err));
@@ -291,8 +338,9 @@ export default function PracticeRoute({
         <div className="teleop-main">
           <div className="practice-bar">
             <span className="prepare-note" style={{ margin: 0 }}>
-              运动学近似，不代表真机动力学 · 先按 <b>A / X</b> 站立再按 <b>X / C</b> 行走，按住{" "}
-              <b>LB / 空格</b> 推动摇杆或 <b>WASD/QE</b>
+              运动学近似 · <b>RT/Shift + WASD</b> 行走、<b>Q/E</b> 转向 ·{" "}
+              <b>十字键 / 方向键 ↑↓←→</b> 控右手肘上下左右 · <b>B/Space</b> 挥手 · <b>LB+RB/Esc</b>{" "}
+              急停
             </span>
             <div className="seg" style={{ width: "auto" }}>
               {[0, 100, 200].map((ms) => (
@@ -336,7 +384,7 @@ export default function PracticeRoute({
             <Hud backendLabel="WASM 练手" />
             {store.session.state === "allocating" && (
               <div className="sim-cover">
-                <span>正在初始化 MuJoCo WASM…</span>
+                <span>{bootProgress}</span>
               </div>
             )}
           </div>
@@ -346,6 +394,7 @@ export default function PracticeRoute({
 
         <aside className="teleop-aside">
           <LocoPanel readOnly={readOnly} />
+          <MotionPanel readOnly={readOnly} />
           <FsmBar readOnly={readOnly} />
           <TelemetryPanel />
           <SessionPanel readOnly={readOnly} onEnd={endPractice} />

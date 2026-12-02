@@ -19,6 +19,7 @@ export type StoredAsset = {
   createdAt: number;
   stats: AssetStats;
   kind?: AssetKind;
+  thumb?: string;
 };
 
 const DB_NAME = "telehub-sim";
@@ -70,4 +71,10 @@ export async function saveStoredAsset(asset: StoredAsset): Promise<void> {
 
 export async function deleteStoredAsset(id: string): Promise<void> {
   await run("readwrite", (s) => s.delete(id));
+}
+
+export async function updateStoredAssetThumb(id: string, thumb: string): Promise<void> {
+  const row = await getStoredAsset(id);
+  if (!row) return;
+  await saveStoredAsset({ ...row, thumb });
 }

@@ -1,3 +1,4 @@
+import { fetchWithCache } from "./assetCache";
 import type { SimAssetFiles } from "./engine";
 
 // Unitree G1 (29 DoF) with Dex3-1 three-finger hands.
@@ -105,7 +106,28 @@ const FILES: string[] = [
   "assets/waist_yaw_link_rev_1_0.STL"
 ];
 
+export const G1_ROBOT_MJB_URL = "/assets/g1/g1_robot.v1.mjb";
+export const G1_SCENE_MJB_URL = "/assets/g1/g1_scene.v1.mjb";
+
 export type LoadProgress = (loaded: number, total: number) => void;
+
+export async function loadG1RobotMjb(onProgress?: LoadProgress): Promise<SimAssetFiles> {
+  const buf = await fetchWithCache(G1_ROBOT_MJB_URL, { onProgress });
+  return {
+    entry: "g1_robot.v1.mjb",
+    files: [],
+    mjb: new Uint8Array(buf),
+  };
+}
+
+export async function loadG1SceneMjb(onProgress?: LoadProgress): Promise<SimAssetFiles> {
+  const buf = await fetchWithCache(G1_SCENE_MJB_URL, { onProgress });
+  return {
+    entry: "g1_scene.v1.mjb",
+    files: [],
+    mjb: new Uint8Array(buf),
+  };
+}
 
 let cache: Promise<SimAssetFiles> | null = null;
 

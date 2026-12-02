@@ -5,45 +5,61 @@ export type Action =
   | "fsmDamp"
   | "fsmStand"
   | "fsmWalk"
-  | "estop"
-  | "release";
+  | "motionWave"
+  | "stop"
+  | "estop";
 
 export const PAD = {
-  deadman: 4,
-  fsmStand: 0,
-  fsmDamp: 1,
-  fsmWalk: 2,
-  estop: 3,
-  speedUp: 12,
-  speedDown: 13,
-  release: 9,
+  fsmStand: 0, // A
+  motionWave: 1, // B: 触发上肢挥手
+  fsmWalk: 2, // X
+  fsmDamp: 3, // Y
+  estopL: 4, // LB (LB+RB 组合急停)
+  estopR: 5, // RB
+  deadman: 7, // RT (右扳机死人开关, value > 0.5)
+  stop: 9, // Start (正常站稳结束会话)
+  speedUp: 12, // D-pad ↑ (远程模式切速度档)
+  speedDown: 13, // D-pad ↓ (远程模式切速度档)
+  dpadUp: 12, // 十字键 ↑ (WASM 右手肘上抬)
+  dpadDown: 13, // 十字键 ↓ (WASM 右手肘下放)
+  dpadLeft: 14, // 十字键 ← (WASM 右手肘左移)
+  dpadRight: 15, // 十字键 → (WASM 右手肘右移)
 } as const;
 
 export const AXES = { vy: 0, vx: 1, wz: 2 } as const;
 
+// 对齐 mvp_python_react.md §6.2 键盘调试兜底 + WASM 方向键控右手肘
 export const KEYS = {
-  deadman: " ",
+  deadman: "shift",
   fwd: "w",
   back: "s",
-  left: "q",
-  right: "e",
-  turnL: "a",
-  turnR: "d",
+  left: "a",
+  right: "d",
+  turnL: "q",
+  turnR: "e",
+  armUp: "arrowup",
+  armDown: "arrowdown",
+  armLeft: "arrowleft",
+  armRight: "arrowright",
+  motionWave: " ",
+  motionWaveAlt: "b",
   fsmDamp: "z",
   fsmStand: "x",
   fsmWalk: "c",
   estop: "escape",
 } as const;
 
-export const ESTOP_HOLD_MS = 1000;
+export const DEFAULT_DEADZONE = 0.15;
+export const MVP_MAX_SPEED = 0.8;
 
 export const MAPPING: [string, string][] = [
-  ["左摇杆 ↑↓ / W S", "底盘前进 / 后退 (vx)"],
-  ["左摇杆 ←→ / Q E", "底盘左 / 右移 (vy)"],
-  ["右摇杆 ←→ / A D", "底盘左 / 右转 (wz)"],
-  ["LB / 空格（按住）", "使能（deadman）"],
-  ["D-pad ↑↓ / 1 2 3", "速度档切换（慢 / 中 / 快）"],
-  ["B A X / Z X C", "FSM 阻尼 / 站立 / 行走"],
-  ["Y 长按 1s / Esc", "急停（立即）"],
-  ["Menu", "释放控制权"],
+  ["左摇杆 / W A S D", "移动方向 movement 单位向量 + 幅度映射 speed (≤ 0.8 m/s)"],
+  ["右摇杆 ←→ / Q E", "转向：积分更新朝向 facing 单位向量"],
+  ["十字键 ↑↓←→ / 方向键", "WASM 练手：右手肘关节上下 / 左右控制"],
+  ["RT 右扳机 / Shift（按住）", "死人开关（deadman），松开立即回零站立"],
+  ["B 键 / Space", "上肢数采回放：挥手（仅停稳站立时有效）"],
+  ["Start 键", "正常结束会话（stop：平滑站稳退出，不锁存）"],
+  ["LB + RB 组合 / Esc", "物理急停（estop：立即切阻尼并锁存）"],
+  ["1 2 3（远程可用 D-pad ↑↓）", "速度上限档（慢 0.3 / 中 0.55 / 快 0.8 m/s）"],
+  ["A / X / Y 或 Z X C", "FSM 站立 / 行走 / 阻尼（本地练手切换）"],
 ];

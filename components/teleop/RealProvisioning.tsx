@@ -4,10 +4,10 @@ import type { SessionState } from "@/lib/contract/types";
 
 const STEPS: { state: SessionState; label: string }[] = [
   { state: "requested", label: "创建会话" },
-  { state: "queued", label: "排队" },
   { state: "allocating", label: "分配 B 沙盒" },
+  { state: "starting", label: "策略预热 (TRT)" },
   { state: "preflight", label: "连接设备" },
-  { state: "ready", label: "就绪" },
+  { state: "ready", label: "就绪 (policy_live)" },
 ];
 
 export default function RealProvisioning({
@@ -42,7 +42,7 @@ export default function RealProvisioning({
           <i />
         </span>
         {failed ? "环境准备失败" : "正在准备远程会话环境"}
-        <span className="sp">由平台服务器 A (SSE) 推送进度</span>
+        <span className="sp">心跳 5 Hz 持续保活中</span>
       </div>
 
       <div className="panel-body">
@@ -77,6 +77,11 @@ export default function RealProvisioning({
             </span>
           ))}
         </div>
+
+        <p className="prepare-note" style={{ marginTop: 12 }}>
+          首次启动可能需要构建 TensorRT 引擎（耗时数秒至数分钟），期间控制通道已持续发送 5 Hz
+          heartbeat 保活，待收到 policy_live 后即可遥操与挥手。
+        </p>
 
         <div className="form-actions" style={{ border: 0, padding: 0, marginTop: 14 }}>
           {failed && onRetry && (

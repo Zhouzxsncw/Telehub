@@ -1,111 +1,116 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { MjcfRenderer } from "@/lib/render/MjcfRenderer";
-import { composeSceneRobot } from "@/lib/sim/compose";
-import { fileMapFromXml, SimEngine } from "@/lib/sim/engine";
-import { G1_SCENE_ENTRY, G1_SCENE_XML, loadG1RobotFiles } from "@/lib/sim/g1";
-import { teleop } from "@/lib/teleop/store";
+import { getWsBase } from "@/lib/api/client";
+import { playJpegWs } from "@/lib/media/jpegWs";
+import { teleop, useTeleop } from "@/lib/teleop/store";
 import Hud from "./Hud";
 
-export default function StateView() {
-  const egoRef = useRef<HTMLCanvasElement>(null);
-  const sceneRef = useRef<HTMLCanvasElement>(null);
+function buildVideoUrl(rawUrl: string | undefined, sessionId: string, cam: string): string {
+  const base = rawUrl
+    ? /^wss?:\/\//i.test(rawUrl)
+      ? rawUrl
+      : `${getWsBase()}${rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`}`
+    : `${getWsBase()}/ws/video?session_id=${encodeURIComponent(sessionId)}`;
+  const u = new URL(base);
+  u.searchParams.set("session_id", sessionId);
+  u.searchParams.set("cam", cam);
+  return u.toString();
+}
+
+/**
+ * 云端仿真双相机视图（A↔B 协议 v1.3 §1）：
+ * - 主画面默认：第三视角（/ws/video?session_id=<SID>&cam=camera_third · 10 Hz Binary JPEG）
+ * - 画中画默认：第一人称（/ws/video?session_id=<SID>&cam=camera_4 · 10 Hz Binary JPEG）
+ * - 点击小窗可互换主副画面，双击全屏
+ */
+export default function StateView({
+  sessionId,
+  wsVideoUrl,
+}: {
+  sessionId: string;
+  wsVideoUrl?: string;
+}) {
+  const store = useTeleop();
+  const thirdCanvasRef = useRef<HTMLCanvasElement>(null);
+  const egoCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [swapped, setSwapped] = useState(false);
-  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
-  const [error, setError] = useState("");
+  const [thirdFps, setThirdFps] = useState<number | null>(null);
+  const [egoFps, setEgoFps] = useState<number | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    let raf = 0;
-    let engine: SimEngine | null = null;
-    let renderer: MjcfRenderer | null = null;
-    let observer: ResizeObserver | null = null;
+    const closers: (() => void)[] = [];
 
-    const boot = async () => {
-      try {
-        setStatus("loading");
-        const sceneFiles = fileMapFromXml(G1_SCENE_XML, G1_SCENE_ENTRY);
-        const robotFiles = await loadG1RobotFiles();
-        if (cancelled) return;
-        const composed = composeSceneRobot(sceneFiles, robotFiles);
-        const e = await SimEngine.create(composed);
-        if (cancelled) {
-          e.dispose();
-          return;
-        }
-        engine = e;
-        renderer = new MjcfRenderer(e);
-        if (egoRef.current) renderer.attach(egoRef.current, "ego");
-        if (sceneRef.current) renderer.attach(sceneRef.current, "scene");
+    if (thirdCanvasRef.current) {
+      const hThird = playJpegWs({
+        url: buildVideoUrl(wsVideoUrl, sessionId, "camera_third"),
+        canvas: thirdCanvasRef.current,
+        onStatus: (st, err) => teleop.setMedia("panorama", { status: st, error: err }),
+        onStats: ({ fps }) => setThirdFps(fps),
+      });
+      closers.push(hThird.close);
+    }
 
-        observer = new ResizeObserver(() => renderer?.resize());
-        if (stageRef.current) observer.observe(stageRef.current);
+    if (egoCanvasRef.current) {
+      const hEgo = playJpegWs({
+        url: buildVideoUrl(wsVideoUrl, sessionId, "camera_4"),
+        canvas: egoCanvasRef.current,
+        onStatus: (st, err) => teleop.setMedia("ego", { status: st, error: err }),
+        onStats: ({ fps }) => setEgoFps(fps),
+      });
+      closers.push(hEgo.close);
+    }
 
-        teleop.setMedia("ego", { status: "live", latencyMs: 0 });
-        teleop.setMedia("panorama", { status: "live", latencyMs: 0 });
-
-        const frame = () => {
-          if (cancelled || !engine || !renderer) return;
-          const qpos = teleop.get().state?.qpos;
-          if (qpos && qpos.length > 0) {
-            engine.setQpos(0, qpos);
-            engine.forward();
-          }
-          renderer.syncFromEngine();
-          renderer.render();
-          raf = requestAnimationFrame(frame);
-        };
-        setStatus("ready");
-        raf = requestAnimationFrame(frame);
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
-          setStatus("error");
-        }
-      }
-    };
-
-    void boot();
     return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf);
-      observer?.disconnect();
-      renderer?.dispose();
-      engine?.dispose();
+      closers.forEach((fn) => fn());
     };
-  }, []);
+  }, [sessionId, wsVideoUrl, reloadKey]);
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) stageRef.current?.requestFullscreen?.();
     else document.exitFullscreen?.();
   };
 
+  const hasError = store.media.ego.status === "error" || store.media.panorama.status === "error";
+
   return (
     <div className="media-stage" ref={stageRef} onDoubleClick={toggleFullscreen}>
-      <div className={`media-slot ${swapped ? "pip" : "main"}`} onClick={swapped ? () => setSwapped(false) : undefined}>
-        <canvas ref={egoRef} className="sim-canvas" />
+      <div
+        className={`media-slot ${swapped ? "pip" : "main"}`}
+        onClick={swapped ? () => setSwapped(false) : undefined}
+      >
+        <canvas ref={thirdCanvasRef} className="media-video" />
         <div className="cam-label">
           <span className="dot" />
-          第一人称 · B headless MuJoCo (qpos)
+          第三视角 · camera_third{thirdFps ? ` (${thirdFps}fps)` : ""}
         </div>
+        {swapped && <span className="pip-hint">点击互换</span>}
       </div>
 
-      <div className={`media-slot ${swapped ? "main" : "pip"}`} onClick={!swapped ? () => setSwapped(true) : undefined}>
-        <canvas ref={sceneRef} className="sim-canvas" />
+      <div
+        className={`media-slot ${swapped ? "main" : "pip"}`}
+        onClick={!swapped ? () => setSwapped(true) : undefined}
+      >
+        <canvas ref={egoCanvasRef} className="media-video" />
         <div className="cam-label">
           <span className="dot" />
-          第三视角 · three.js
+          第一人称 · camera_4{egoFps ? ` (${egoFps}fps)` : ""}
         </div>
         {!swapped && <span className="pip-hint">点击互换</span>}
       </div>
 
-      <Hud backendLabel="backend=sim · 状态驱动" />
+      <Hud backendLabel="Cloud Sim · v1.3 双相机" />
 
-      {status !== "ready" && (
-        <div className="sim-cover">
-          <span>{status === "loading" ? "加载同源 MJCF 资产用于状态渲染…" : error}</span>
+      {hasError && (
+        <div className="media-err-bar">
+          <span>
+            ⚠ 仿真视频流异常（不阻塞控制面）：{store.media.panorama.error || store.media.ego.error}
+          </span>
+          <button type="button" className="btn" onClick={() => setReloadKey((k) => k + 1)}>
+            重试视频
+          </button>
         </div>
       )}
     </div>

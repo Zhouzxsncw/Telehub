@@ -3,86 +3,158 @@
 import { useEffect, useRef, useState } from "react";
 import { ExpandIcon } from "@/components/shell/icons";
 import { MjcfRenderer } from "@/lib/render/MjcfRenderer";
-import { SimEngine, type SimAssetFiles, type SimStats } from "@/lib/sim/engine";
+import type { SimAssetFiles, SimStats } from "@/lib/sim/engine";
+import type { WorkerFrame, WorkerInMsg, WorkerOutMsg } from "@/lib/sim/workerProtocol";
 
 type Status = "loading" | "ready" | "error";
 
 export default function SimStage({
   asset,
+  mjbUrl,
   name,
   single = true,
   staticPreview = true,
   onStats,
+  onSnapshot,
 }: {
-  asset: SimAssetFiles;
+  asset?: SimAssetFiles;
+  mjbUrl?: string;
   name: string;
   single?: boolean;
   staticPreview?: boolean;
   onStats?: (stats: SimStats) => void;
+  onSnapshot?: (dataUrl: string) => void;
 }) {
   const canvasA = useRef<HTMLCanvasElement>(null);
   const wrapA = useRef<HTMLDivElement>(null);
+  const onStatsRef = useRef(onStats);
+  onStatsRef.current = onStats;
+  const onSnapshotRef = useRef(onSnapshot);
+  onSnapshotRef.current = onSnapshot;
+
   const [status, setStatus] = useState<Status>("loading");
+  const [progressText, setProgressText] = useState("加载 MuJoCo WASM…");
   const [error, setError] = useState("");
   const [stats, setStats] = useState<SimStats | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
+    if (!asset && !mjbUrl) return;
     let cancelled = false;
     let raf = 0;
-    let engine: SimEngine | null = null;
     let renderer: MjcfRenderer | null = null;
     let observer: ResizeObserver | null = null;
+    let latestFrame: WorkerFrame | null = null;
 
-    const boot = async () => {
-      try {
-        setStatus("loading");
-        const e = await SimEngine.create(asset);
-        if (cancelled) {
-          e.dispose();
-          return;
+    setStatus("loading");
+    setError("");
+    setProgressText("加载 MuJoCo WASM…");
+
+    const worker = new Worker(new URL("../../lib/sim/mujoco.worker.ts", import.meta.url), {
+      type: "module",
+    });
+
+    worker.onerror = (ev) => {
+      if (!cancelled) {
+        setError(ev.message || "MuJoCo Worker 启动失败");
+        setStatus("error");
+      }
+    };
+
+    worker.onmessage = (ev: MessageEvent<WorkerOutMsg>) => {
+      if (cancelled) return;
+      const msg = ev.data;
+
+      if (msg.type === "progress") {
+        if (msg.phase === "downloading") {
+          if (msg.total && msg.total > 0 && msg.loaded !== undefined) {
+            const pct = Math.min(100, Math.round((msg.loaded / msg.total) * 100));
+            setProgressText(`正在下载仿真资产… ${pct}%`);
+          } else {
+            setProgressText("正在下载仿真资产…");
+          }
+        } else if (msg.phase === "compiling") {
+          setProgressText("正在加载物理模型…");
         }
-        engine = e;
-        setStats(e.stats);
-        onStats?.(e.stats);
+        return;
+      }
 
-        renderer = new MjcfRenderer(e);
+      if (msg.type === "error") {
+        setError(msg.message);
+        setStatus("error");
+        return;
+      }
+
+      if (msg.type === "ready") {
+        setStats(msg.stats);
+        onStatsRef.current?.(msg.stats);
+
+        renderer = new MjcfRenderer(msg.sceneDesc);
+        renderer.applyFrame(msg.initFrame);
         if (canvasA.current) renderer.attach(canvasA.current, "scene");
 
         observer = new ResizeObserver(() => renderer?.resize());
         if (wrapA.current) observer.observe(wrapA.current);
 
-        let lastTime = performance.now();
-        const frame = (now: number) => {
-          if (cancelled || !engine || !renderer) return;
-          const dt = Math.min((now - lastTime) / 1000, 0.05);
-          lastTime = now;
-          if (!staticPreview) engine.step(dt);
-          renderer.syncFromEngine();
+        const frameLoop = () => {
+          if (cancelled || !renderer) return;
+          if (latestFrame) {
+            renderer.applyFrame(latestFrame);
+            latestFrame = null;
+          }
           renderer.render();
-          raf = requestAnimationFrame(frame);
+          if (!staticPreview) {
+            raf = requestAnimationFrame(frameLoop);
+          }
         };
 
         setStatus("ready");
-        raf = requestAnimationFrame(frame);
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
-          setStatus("error");
+        if (staticPreview) {
+          renderer.render();
+          // Re-render once on next frame in case ResizeObserver adjusted canvas size
+          raf = requestAnimationFrame(() => {
+            if (!cancelled && renderer) {
+              renderer.render();
+              if (onSnapshotRef.current && canvasA.current) {
+                try {
+                  onSnapshotRef.current(canvasA.current.toDataURL("image/png"));
+                } catch {
+                  /* ignore */
+                }
+              }
+            }
+          });
+        } else {
+          raf = requestAnimationFrame(frameLoop);
         }
+        return;
+      }
+
+      if (msg.type === "frame") {
+        latestFrame = msg.frame;
       }
     };
 
-    void boot();
+    worker.postMessage({
+      type: "init",
+      mjbUrl,
+      asset,
+      staticPreview,
+    } satisfies WorkerInMsg);
 
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
       observer?.disconnect();
+      try {
+        worker.postMessage({ type: "dispose" } satisfies WorkerInMsg);
+      } catch {
+        /* ignore */
+      }
+      worker.terminate();
       renderer?.dispose();
-      engine?.dispose();
     };
-  }, [asset, name, single, staticPreview, onStats, reloadKey]);
+  }, [asset, mjbUrl, name, single, staticPreview, reloadKey]);
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) wrapA.current?.requestFullscreen?.();
@@ -124,7 +196,7 @@ export default function SimStage({
         </div>
         {status !== "ready" && (
           <div className="sim-cover">
-            <span>{status === "loading" ? "加载 MuJoCo WASM…" : error}</span>
+            <span>{status === "loading" ? progressText : error}</span>
             {status === "error" && (
               <button className="btn" onClick={() => setReloadKey((k) => k + 1)}>
                 重新加载

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { inputSampler } from "@/lib/input/sampler";
 import { resetEstop, triggerEstop } from "@/lib/teleop/estop";
-import { useTeleop } from "@/lib/teleop/store";
+import { teleop, useTeleop } from "@/lib/teleop/store";
 
 const HOLD_MS = 1500;
 
@@ -79,7 +79,7 @@ export default function EstopButton() {
         className="estop"
         type="button"
         onClick={() => void triggerEstop("ui")}
-        title="紧急停止 (快捷键 Esc)"
+        title="物理急停 (快捷键 Esc / 手柄 LB+RB)"
       >
         {open ? "已急停" : "急 停"}
       </button>
@@ -93,8 +93,8 @@ export default function EstopButton() {
                 {estop.state === "hardware_tripped" ? "硬件急停已触发" : "紧急停止已触发"}
               </h3>
               <p>
-                指令流已切断，设备保持安全停止。确认现场安全后长按下方按钮请求服务端复位；复位不会自动恢复遥操，仍需重新按住
-                LB / 空格使能。
+                指令流已切断，机器人已切换阻尼并锁存（latched）。确认现场安全后长按下方按钮请求服务端复位（或使用新
+                session_id 重新建连）；复位后仍需重新按住 RT / 空格使能。
               </p>
 
               <div className="estop-hops mono">
@@ -135,6 +135,20 @@ export default function EstopButton() {
                   <i style={{ width: `${progress * 100}%` }} />
                 </span>
               </button>
+
+              {backend && backend !== "wasm" && (
+                <button
+                  type="button"
+                  className="btn block"
+                  style={{ marginTop: 8 }}
+                  onClick={() => {
+                    teleop.getTransport()?.close();
+                    teleop.reset(true);
+                  }}
+                >
+                  退出当前会话（使用新 session_id 重新建连）
+                </button>
+              )}
             </div>
           </div>,
           document.body,

@@ -1,18 +1,16 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 
-const PORT = Number(process.env.MOCK_A_PORT || 8787);
+const PORT = Number(process.env.MOCK_A_PORT || 8000);
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const PANORAMIC_WHEP_URL = process.env.MEDIAMTX_PANORAMIC_WHEP_URL || null;
 
-const LIMITS = { vx: 0.6, vy: 0.3, wz: 0.8, ax: 1.0, awz: 2.0 };
-const ALLOWED = {
-  zero_torque: ["damp"],
-  damp: ["stand"],
-  stand: ["walk", "damp", "sit"],
-  walk: ["stand", "damp"],
-  sit: ["stand", "damp"],
-};
+// Minimal valid 1x1 JPEG bytes for 10 Hz binary /ws/video
+const TINY_JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+  "base64",
+);
 
 const stations = [
   {
@@ -23,6 +21,7 @@ const stations = [
     status: "idle",
     holder: null,
     queue: 0,
+    host: "192.168.1.100",
     panorama: {
       id: "panorama",
       label: "全景（工位 A）",
@@ -34,46 +33,20 @@ const stations = [
       fps: 30,
       alwaysOn: true,
     },
-    robot: { online: true, battery: 0.86, fsm: "damp" },
-  },
-  {
-    id: "station-g1-02",
-    robotModel: "Unitree G1 + Dex3-1",
-    scene: "工位 B · 通道测试场",
-    location: "上海实验室",
-    status: "busy",
-    holder: "wang.y",
-    queue: 1,
-    etaS: 420,
-    panorama: {
-      id: "panorama",
-      label: "全景（工位 B）",
-      path: "S→A",
-      transport: "webrtc",
-      projection: "rect",
-      width: 1920,
-      height: 1080,
-      fps: 30,
-      alwaysOn: true,
-    },
-    robot: { online: true, battery: 0.62, fsm: "walk" },
+    robot: { online: true, battery: 0.86, fsm: "stand" },
   },
 ];
 
+// Single-machine exclusive lease (mvp_python_react.md §5.2)
+let activeLease = null; // { session_id, client_id, backend, station_id, created_at }
 const sessions = new Map();
-const faults = {
-  lagMs: 0,
-  ab: "ok",
-  bc: "ok",
-  denyNextFsm: false,
-  denyReset: false,
-};
+const faults = { lagMs: 0 };
 
 function sendJson(res, status, data) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, Idempotency-Key",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   });
   res.end(JSON.stringify(data));
@@ -93,21 +66,19 @@ function readBody(req) {
   });
 }
 
-// Minimal RFC 6455 WebSocket helper (text frames + ping/pong/close)
-function wsEncodeText(text) {
-  const payload = Buffer.from(text, "utf8");
+function wsEncodeFrame(opcode, payload) {
   const len = payload.length;
   let header;
   if (len < 126) {
-    header = Buffer.from([0x81, len]);
+    header = Buffer.from([0x80 | opcode, len]);
   } else if (len < 65536) {
     header = Buffer.alloc(4);
-    header[0] = 0x81;
+    header[0] = 0x80 | opcode;
     header[1] = 126;
     header.writeUInt16BE(len, 2);
   } else {
     header = Buffer.alloc(10);
-    header[0] = 0x81;
+    header[0] = 0x80 | opcode;
     header[1] = 127;
     header.writeBigUInt64BE(BigInt(len), 2);
   }
@@ -118,7 +89,7 @@ function attachWs(socket, onMessage, onClose) {
   let buf = Buffer.alloc(0);
   const send = (obj) => {
     if (socket.destroyed) return;
-    const raw = wsEncodeText(JSON.stringify(obj));
+    const raw = wsEncodeFrame(0x1, Buffer.from(JSON.stringify(obj), "utf8"));
     if (faults.lagMs > 0) {
       setTimeout(() => {
         if (!socket.destroyed) socket.write(raw);
@@ -126,6 +97,10 @@ function attachWs(socket, onMessage, onClose) {
     } else {
       socket.write(raw);
     }
+  };
+  const sendBinary = (binBuf) => {
+    if (socket.destroyed) return;
+    socket.write(wsEncodeFrame(0x2, binBuf));
   };
 
   socket.on("data", (chunk) => {
@@ -167,142 +142,63 @@ function attachWs(socket, onMessage, onClose) {
         try {
           onMessage(JSON.parse(data.toString("utf8")), send);
         } catch {
-          /* ignore bad json */
+          /* ignore */
         }
       }
     }
   });
   socket.on("close", onClose);
   socket.on("error", onClose);
-  return { send, close: () => socket.destroy() };
+  return { send, sendBinary, close: () => socket.destroy() };
 }
 
-function pushSse(session, state, reason = "") {
-  session.state = state;
-  session.reason = reason;
-  const payload = {
-    v: 2,
-    type: "session.state",
-    seq: ++session.seq,
-    ts: Date.now(),
-    payload: { state, reason, since: Date.now(), queuePosition: 0 },
-  };
-  for (const res of session.sseClients) {
-    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+function releaseLease(sessionId) {
+  if (activeLease && activeLease.session_id === sessionId) {
+    activeLease = null;
+    stations[0].status = "idle";
+    stations[0].holder = null;
   }
-  if (session.ws) session.ws.send(payload);
+  const s = sessions.get(sessionId);
+  if (s) {
+    if (s.stateTimer) clearInterval(s.stateTimer);
+    if (s.hbWatchTimer) clearInterval(s.hbWatchTimer);
+    if (s.videoTimer) clearInterval(s.videoTimer);
+    if (s.warmupTimer) clearTimeout(s.warmupTimer);
+    if (s.ws) s.ws.close();
+    if (s.videoWs) s.videoWs.close();
+    sessions.delete(sessionId);
+  }
 }
 
-function makeSession(reqBody) {
-  const id = `sess_${Math.random().toString(36).slice(2, 8)}`;
-  const backend = reqBody.backend === "sim" ? "sim" : "real";
-  const station = backend === "real" ? stations.find((s) => s.id === reqBody.stationId) : null;
-  const session = {
-    id,
-    backend,
-    stationId: station?.id,
-    sceneId: reqBody.sceneId,
-    robotId: reqBody.robotId,
-    state: "requested",
-    reason: "",
-    createdAt: Date.now(),
-    readyAt: null,
-    seq: 0,
-    sseClients: new Set(),
+function createSessionState(lease) {
+  const s = {
+    session_id: lease.session_id,
+    backend: lease.backend,
+    mode: "teleop",
+    live: false,
+    latched: false,
+    connected: false,
+    lastHbAt: Date.now(),
+    lastTeleopAt: Date.now(),
     ws: null,
-    fsm: "damp",
-    estopped: false,
-    holder: "demo",
-    lastCmdSeq: 0,
-    cmd: { deadman: false, vx: 0, vy: 0, wz: 0 },
+    videoWs: null,
+    cmd: { mode: 0, movement: [0, 0, 0], facing: [1, 0, 0], speed: 0 },
+    pose: [0, 0, 0.78], // x, y, z
+    yaw: 0,
     vel: [0, 0, 0],
-    pose: [0, 0, 0.79, 0], // x, y, z, yaw
     gait: 0,
-    timer: null,
+    motionActive: false,
+    motionElapsed: 0,
+    motionDuration: 2.5,
+    motionBlend: 0.5,
+    motionClip: "wave",
+    stateTimer: null,
+    hbWatchTimer: null,
+    videoTimer: null,
+    warmupTimer: null,
   };
-  sessions.set(id, session);
-  if (station) {
-    station.status = "busy";
-    station.holder = "demo";
-  }
-
-  const timeline = [
-    [600, "allocating", "正在分配 B 端执行沙盒"],
-    [1400, "preflight", backend === "real" ? "C 已连上，等待预检" : "B 仿真沙盒已就绪"],
-    [2200, "ready", "环境就绪"],
-  ];
-  for (const [ms, st, reason] of timeline) {
-    setTimeout(() => {
-      if (session.state === "ended" || session.state === "failed") return;
-      if (st === "ready") session.readyAt = Date.now();
-      pushSse(session, st, reason);
-    }, ms);
-  }
-  return session;
-}
-
-function applyFaultCommand(line) {
-  const parts = line.trim().split(/\s+/);
-  const cmd = parts[0];
-  if (!cmd) return;
-  if (cmd === "lag") {
-    faults.lagMs = Math.max(0, Number(parts[1]) || 0);
-    console.log(`[mock-a] lagMs = ${faults.lagMs}`);
-  } else if (cmd === "drop" && parts[1] === "ab") {
-    faults.ab = "down";
-    for (const s of sessions.values()) {
-      s.estopped = true;
-      s.fsm = "damp";
-      pushSse(s, "estopped", "A↔B watchdog 超时");
-    }
-    console.log("[mock-a] A-B link DOWN → estopped");
-  } else if (cmd === "drop" && parts[1] === "bc") {
-    faults.bc = "down";
-    for (const s of sessions.values()) {
-      s.estopped = true;
-      s.fsm = "damp";
-      pushSse(s, "estopped", "B↔C watchdog 超时");
-    }
-    console.log("[mock-a] B-C link DOWN → estopped");
-  } else if (cmd === "intercept") {
-    for (const s of sessions.values()) {
-      if (s.ws) {
-        s.ws.send({
-          v: 2,
-          type: "safety.intercept",
-          seq: ++s.seq,
-          ts: Date.now(),
-          payload: {
-            rule: "attitude",
-            hop: "B",
-            detail: "pitch 0.38 > 0.35 rad",
-            action: "zero_vel",
-          },
-        });
-      }
-    }
-    console.log("[mock-a] injected safety.intercept");
-  } else if (cmd === "deny") {
-    faults.denyNextFsm = true;
-    console.log("[mock-a] next FSM request will be denied");
-  } else if (cmd === "deny-reset") {
-    faults.denyReset = true;
-    console.log("[mock-a] estop reset will be denied until 'ok'");
-  } else if (cmd === "kill") {
-    for (const s of sessions.values()) {
-      if (s.ws) s.ws.close();
-    }
-    console.log("[mock-a] killed all WS connections");
-  } else if (cmd === "ok") {
-    faults.lagMs = 0;
-    faults.ab = "ok";
-    faults.bc = "ok";
-    faults.denyNextFsm = false;
-    faults.denyReset = false;
-    console.log("[mock-a] all faults cleared");
-  } else {
-    console.log("[mock-a] commands: lag <ms> | drop ab | drop bc | intercept | deny | deny-reset | kill | ok");
-  }
+  sessions.set(lease.session_id, s);
+  return s;
 }
 
 const server = createServer(async (req, res) => {
@@ -310,121 +206,58 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://localhost:${PORT}`);
   const p = url.pathname;
 
-  if (req.method === "POST" && p === "/__fault") {
-    const body = await readBody(req);
-    if (body.cmd) applyFaultCommand(String(body.cmd));
-    return sendJson(res, 200, { ok: true, faults });
-  }
-
   if (req.method === "GET" && p === "/v1/stations") {
     return sendJson(res, 200, { items: stations });
   }
 
-  const panoMatch = p.match(/^\/v1\/stations\/([^/]+)\/panorama$/);
-  if (req.method === "GET" && panoMatch) {
-    return sendJson(res, 200, { stationId: panoMatch[1], whepUrl: null, mock: true });
-  }
-
-  if (req.method === "POST" && p === "/v1/sessions") {
-    const body = await readBody(req);
-    if (body.backend === "real") {
-      const st = stations.find((s) => s.id === body.stationId);
-      if (!st) return sendJson(res, 404, { code: "STATION_OFFLINE", message: "工位不存在" });
-      if (st.status === "busy") {
-        return sendJson(res, 409, {
-          code: "LEASE_CONFLICT",
-          message: `工位已被 ${st.holder} 占用`,
-          details: { holder: st.holder, etaS: st.etaS ?? 300 },
-        });
-      }
-    }
-    const s = makeSession(body);
-    return sendJson(res, 201, {
-      id: s.id,
-      backend: s.backend,
-      stationId: s.stationId,
-      sceneId: s.sceneId,
-      robotId: s.robotId,
-      state: s.state,
-      createdAt: s.createdAt,
+  if (req.method === "GET" && p === "/api/lease") {
+    return sendJson(res, 200, {
+      active_lease: activeLease,
+      panoramic_whep_url: PANORAMIC_WHEP_URL,
     });
   }
 
-  const sessMatch = p.match(/^\/v1\/sessions\/([^/]+)(\/events|\/estop|\/media)?$/);
-  if (sessMatch) {
-    const s = sessions.get(sessMatch[1]);
-    const sub = sessMatch[2] || "";
-    if (!s) return sendJson(res, 404, { code: "INTERNAL", message: "会话不存在" });
-
-    if (req.method === "GET" && sub === "") {
-      return sendJson(res, 200, {
-        id: s.id,
-        backend: s.backend,
-        stationId: s.stationId,
-        state: s.state,
-        reason: s.reason,
-        createdAt: s.createdAt,
-        readyAt: s.readyAt,
+  if (req.method === "POST" && p === "/api/lease") {
+    if (activeLease) {
+      return sendJson(res, 409, {
+        code: "LEASE_CONFLICT",
+        message: "当前已有活跃控制者",
+        details: { holder: activeLease.client_id, session_id: activeLease.session_id },
       });
     }
+    const body = await readBody(req);
+    const session_id = `sess_${randomUUID().slice(0, 8)}`;
+    const backend = body.backend === "real" ? "real" : "sim";
+    activeLease = {
+      session_id,
+      client_id: body.client_id || "browser",
+      backend,
+      station_id: body.station_id,
+      created_at: Date.now() / 1000,
+    };
+    stations[0].status = "busy";
+    stations[0].holder = activeLease.client_id;
+    createSessionState(activeLease);
+    return sendJson(res, 200, {
+      session_id,
+      ws_control_url: `ws://localhost:${PORT}/ws/control?session_id=${session_id}`,
+      ws_video_url: `ws://localhost:${PORT}/ws/video?session_id=${session_id}`,
+      panoramic_whep_url: PANORAMIC_WHEP_URL,
+    });
+  }
 
-    if (req.method === "GET" && sub === "/events") {
-      res.writeHead(200, {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-        "Access-Control-Allow-Origin": "*",
-      });
-      s.sseClients.add(res);
-      res.write(
-        `data: ${JSON.stringify({
-          v: 2,
-          type: "session.state",
-          seq: ++s.seq,
-          ts: Date.now(),
-          payload: { state: s.state, reason: s.reason, since: Date.now(), queuePosition: 0 },
-        })}\n\n`,
-      );
-      req.on("close", () => s.sseClients.delete(res));
-      return;
-    }
+  const delMatch = p.match(/^\/api\/lease\/([^/]+)$/);
+  if (req.method === "DELETE" && delMatch) {
+    releaseLease(delMatch[1]);
+    return sendJson(res, 200, { ok: true });
+  }
 
-    if (req.method === "POST" && sub === "/estop") {
-      s.estopped = true;
-      s.fsm = "damp";
-      pushSse(s, "estopped", "REST 急停");
-      return sendJson(res, 200, {
-        hops: { a: true, b: faults.ab === "ok", c: s.backend === "real" ? faults.bc === "ok" : undefined },
-        latched: true,
-      });
-    }
-
-    if (req.method === "GET" && sub === "/media") {
-      return sendJson(res, 200, {
-        sessionId: s.id,
-        cameras: [
-          { id: "ego", whepUrl: null, mock: true },
-          { id: "panorama", whepUrl: null, mock: true },
-        ],
-      });
-    }
-
-    if (req.method === "DELETE" && sub === "") {
-      pushSse(s, "ending", "用户结束会话");
-      setTimeout(() => {
-        pushSse(s, "ended", "会话已结束");
-        if (s.timer) clearInterval(s.timer);
-        if (s.ws) s.ws.close();
-        if (s.stationId) {
-          const st = stations.find((x) => x.id === s.stationId);
-          if (st) {
-            st.status = "idle";
-            st.holder = null;
-          }
-        }
-      }, 200);
-      return sendJson(res, 200, { ok: true });
-    }
+  if (req.method === "POST" && p === "/__fault") {
+    const body = await readBody(req);
+    const cmd = String(body.cmd || "").trim();
+    if (cmd.startsWith("lag ")) faults.lagMs = Math.max(0, Number(cmd.split(/\s+/)[1]) || 0);
+    if (cmd === "ok") faults.lagMs = 0;
+    return sendJson(res, 200, { ok: true, faults });
   }
 
   sendJson(res, 404, { code: "INTERNAL", message: `Not found: ${p}` });
@@ -432,14 +265,15 @@ const server = createServer(async (req, res) => {
 
 server.on("upgrade", (req, socket) => {
   const url = new URL(req.url || "/", `http://localhost:${PORT}`);
-  const match = url.pathname.match(/^\/v1\/sessions\/([^/]+)\/control$/);
   const key = req.headers["sec-websocket-key"];
-  if (!match || !key) {
+  const sid = url.searchParams.get("session_id");
+  if (!key || !sid || !activeLease || activeLease.session_id !== sid) {
+    socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
     socket.destroy();
     return;
   }
-  const session = sessions.get(match[1]);
-  if (!session) {
+  const s = sessions.get(sid);
+  if (!s) {
     socket.destroy();
     return;
   }
@@ -456,234 +290,251 @@ server.on("upgrade", (req, socket) => {
     ].join("\r\n"),
   );
 
+  // /ws/video: 10 Hz Binary JPEG frames ([0..7] float64 BE ts + [8..N] JPEG)
+  if (url.pathname === "/ws/video") {
+    const vClient = attachWs(
+      socket,
+      () => {},
+      () => {
+        if (s.videoWs === vClient) s.videoWs = null;
+        if (s.videoTimer) clearInterval(s.videoTimer);
+      },
+    );
+    s.videoWs = vClient;
+    s.videoTimer = setInterval(() => {
+      if (!s.videoWs) return;
+      const hdr = Buffer.alloc(8);
+      hdr.writeDoubleBE(Date.now() / 1000, 0);
+      s.videoWs.sendBinary(Buffer.concat([hdr, TINY_JPEG]));
+    }, 100);
+    return;
+  }
+
+  // /ws/control: Flat A↔B v1.2 JSON protocol
+  if (url.pathname !== "/ws/control") {
+    socket.destroy();
+    return;
+  }
+
+  const sendEv = (event, data = {}) => {
+    if (!s.ws) return;
+    s.ws.send({ type: "event", session_id: s.session_id, event, ts: Date.now() / 1000, data });
+  };
+
   const client = attachWs(
     socket,
     (msg, send) => {
-      if (msg.type === "hello") {
-        const cameras =
-          session.backend === "sim"
-            ? [
-                { id: "ego", label: "第一人称（云仿真）", path: "B→A", transport: "local_render", projection: "rect", width: 1280, height: 720, fps: 30 },
-                { id: "panorama", label: "第三视角（云仿真）", path: "B→A", transport: "local_render", projection: "rect", width: 1280, height: 720, fps: 30 },
-              ]
-            : [
-                { id: "ego", label: "第一人称", path: "C→B→A", transport: "webrtc", projection: "rect", width: 1280, height: 720, fps: 30 },
-                { id: "panorama", label: "全景", path: "S→A", transport: "webrtc", projection: "rect", width: 1920, height: 1080, fps: 30, alwaysOn: true },
-              ];
+      if (msg.type === "status") {
         send({
-          v: 2,
-          type: "hello_ack",
-          seq: ++session.seq,
-          ts: Date.now(),
-          payload: {
-            sessionId: session.id,
-            backend: session.backend,
-            stationId: session.stationId,
-            model: "unitree_g1_dex3",
-            assetRef: { id: "unitree-g1-dex3", sha256: "mock-g1-v1", entry: "g1_with_hands.xml" },
-            cameras,
-            loco: { fsmStates: ["zero_torque", "damp", "stand", "walk", "sit"], limits: LIMITS },
-            control: { holder: session.holder, you: session.holder === "demo" },
-            estop: { state: session.estopped ? "latched" : "normal", hardwareHealthy: true },
-            serverVersions: [2, 2],
-          },
+          type: "status",
+          session: s.connected
+            ? {
+                session_id: s.session_id,
+                mode: s.mode,
+                backend: s.backend,
+                live: s.live,
+                motion_active: s.motionActive,
+              }
+            : null,
+          latched: s.latched,
+          bridge_host: "127.0.0.1",
+          available_clips: ["wave"],
         });
-        if (msg.payload?.resumeSeq) {
-          pushSse(session, session.estopped ? "estopped" : "ready", "断线重连完成，请重新使能");
+        return;
+      }
+
+      if (msg.session_id && msg.session_id !== s.session_id) return;
+
+      if (msg.type === "connect") {
+        s.connected = true;
+        s.mode = msg.mode || "teleop";
+        s.backend = msg.backend || s.backend;
+        s.lastHbAt = Date.now();
+        if (s.backend === "sim" && msg.reset_sim !== false) {
+          s.pose = [0, 0, 0.78];
+          s.yaw = 0;
+          s.vel = [0, 0, 0];
         }
-      } else if (msg.type === "ping") {
-        send({ v: 2, type: "pong", seq: ++session.seq, ts: Date.now(), payload: { t0: msg.payload?.t0 ?? Date.now(), tA: Date.now() } });
-      } else if (msg.type === "teleop.cmd") {
-        session.lastCmdSeq = msg.seq || session.lastCmdSeq;
-        const p = msg.payload || {};
-        session.cmd = {
-          deadman: !!p.deadman,
-          vx: p.loco?.vx ?? 0,
-          vy: p.loco?.vy ?? 0,
-          wz: p.loco?.wz ?? 0,
+        if (s.mode === "observe") {
+          s.live = true;
+          sendEv("connected", { mode: s.mode, backend: s.backend });
+          return;
+        }
+        sendEv("session_started", { mode: s.mode, backend: s.backend });
+        // 1.5s TRT warmup simulation (§5.4)
+        s.warmupTimer = setTimeout(() => {
+          if (!s.ws || s.latched) return;
+          s.live = true;
+          sendEv("policy_live", { mode: s.mode });
+        }, 1500);
+      } else if (msg.type === "heartbeat") {
+        s.lastHbAt = Date.now();
+        send({
+          type: "heartbeat_ack",
+          session_id: s.session_id,
+          seq: msg.seq ?? 0,
+          a_ts: msg.a_ts ?? Date.now() / 1000,
+          b_ts: Date.now() / 1000,
+        });
+      } else if (msg.type === "teleop") {
+        if (!s.live || s.latched) return;
+        s.lastTeleopAt = Date.now();
+        s.cmd = {
+          mode: msg.mode ?? 0,
+          movement: msg.movement ?? [0, 0, 0],
+          facing: msg.facing ?? [1, 0, 0],
+          speed: Math.min(0.8, Math.max(0, msg.speed ?? 0)),
         };
-        if (!session.estopped && session.state === "ready" && session.cmd.deadman) {
-          pushSse(session, "active");
-        } else if (!session.estopped && session.state === "active" && !session.cmd.deadman) {
-          pushSse(session, "ready");
-        }
-      } else if (msg.type === "loco.fsm") {
-        const target = msg.payload?.target;
-        const reqId = msg.payload?.reqId || "";
-        if (faults.denyNextFsm) {
-          faults.denyNextFsm = false;
-          send({
-            v: 2,
-            type: "loco.fsm_ack",
-            seq: ++session.seq,
-            ts: Date.now(),
-            payload: { reqId, ok: false, code: "FSM_TRANSITION_DENIED", message: "模拟拒绝：当前姿态不允许切换" },
-          });
+      } else if (msg.type === "motion") {
+        const clip_id = msg.clip_id || "wave";
+        const blend_sec = msg.blend_sec ?? 0.5;
+        if (msg.action === "cancel") {
+          if (s.motionActive) {
+            s.motionActive = false;
+            sendEv("motion_done", { clip_id, status: "canceled" });
+          }
           return;
         }
-        if (session.estopped) {
-          send({
-            v: 2,
-            type: "loco.fsm_ack",
-            seq: ++session.seq,
-            ts: Date.now(),
-            payload: { reqId, ok: false, code: "ESTOP_LATCHED", message: "急停已锁存" },
-          });
-          return;
+        if (!s.live) return sendEv("motion_rejected", { clip_id, reason: "not_live" });
+        if (s.motionActive) return sendEv("motion_rejected", { clip_id, reason: "busy" });
+        if (Math.hypot(s.vel[0], s.vel[1]) > 0.05) {
+          return sendEv("motion_rejected", { clip_id, reason: "not_standing" });
         }
-        const allowed = ALLOWED[session.fsm] || [];
-        if (target === session.fsm || allowed.includes(target)) {
-          session.fsm = target;
-          send({ v: 2, type: "loco.fsm_ack", seq: ++session.seq, ts: Date.now(), payload: { reqId, ok: true } });
-        } else {
-          send({
-            v: 2,
-            type: "loco.fsm_ack",
-            seq: ++session.seq,
-            ts: Date.now(),
-            payload: { reqId, ok: false, code: "FSM_TRANSITION_DENIED", message: `${session.fsm} 不允许切至 ${target}` },
-          });
+        if (clip_id !== "wave") return sendEv("motion_rejected", { clip_id, reason: "clip_not_found" });
+        s.motionActive = true;
+        s.motionClip = clip_id;
+        s.motionBlend = blend_sec;
+        s.motionDuration = 2.5;
+        s.motionElapsed = 0;
+        sendEv("motion_started", { clip_id, duration_sec: s.motionDuration });
+      } else if (msg.type === "reset") {
+        if (s.backend === "sim") {
+          s.pose = [0, 0, 0.78];
+          s.yaw = 0;
+          s.vel = [0, 0, 0];
+          s.motionActive = false;
+          sendEv("sim_reset_done");
         }
-      } else if (msg.type === "control.release") {
-        session.holder = null;
-        send({ v: 2, type: "control.revoked", seq: ++session.seq, ts: Date.now(), payload: { holder: null, reason: "user_release" } });
-      } else if (msg.type === "control.request") {
-        session.holder = "demo";
-        send({ v: 2, type: "control.granted", seq: ++session.seq, ts: Date.now(), payload: { holder: "demo" } });
+      } else if (msg.type === "stop") {
+        s.live = false;
+        s.motionActive = false;
+        s.vel = [0, 0, 0];
+        sendEv("session_stopped", { reason: "a_request" });
+        sendEv("client_exit", { rc: 0 });
       } else if (msg.type === "estop") {
-        session.estopped = true;
-        session.fsm = "damp";
-        session.vel = [0, 0, 0];
-        send({
-          v: 2,
-          type: "estop_ack",
-          seq: ++session.seq,
-          ts: Date.now(),
-          payload: {
-            reqId: msg.payload?.reqId || "",
-            hops: { a: true, b: faults.ab === "ok", c: session.backend === "real" ? faults.bc === "ok" : undefined },
-            latched: true,
-          },
-        });
-        pushSse(session, "estopped", `急停 (${msg.payload?.source || "ui"})`);
-      } else if (msg.type === "estop_reset") {
-        const reqId = msg.payload?.reqId || "";
-        if (faults.denyReset || faults.ab !== "ok" || (session.backend === "real" && faults.bc !== "ok")) {
-          send({
-            v: 2,
-            type: "estop_reset_ack",
-            seq: ++session.seq,
-            ts: Date.now(),
-            payload: { reqId, ok: false, code: "BRIDGE_DOWN" },
-          });
-          return;
-        }
-        session.estopped = false;
-        send({ v: 2, type: "estop_reset_ack", seq: ++session.seq, ts: Date.now(), payload: { reqId, ok: true } });
-        pushSse(session, "ready", "急停已复位");
+        s.latched = true;
+        s.live = false;
+        s.motionActive = false;
+        s.vel = [0, 0, 0];
+        sendEv("safety_trip", { detail: msg.reason || "user_click" });
+        sendEv("session_stopped", { reason: "a_estop" });
+        sendEv("client_exit", { rc: 1 });
       }
     },
     () => {
-      if (session.ws === client) session.ws = null;
-      if (session.timer) clearInterval(session.timer);
-      session.cmd = { deadman: false, vx: 0, vy: 0, wz: 0 };
+      // Auto-release lease on browser disconnect (§5.2)
+      releaseLease(s.session_id);
     },
   );
 
-  session.ws = client;
-  if (session.timer) clearInterval(session.timer);
-  session.timer = setInterval(() => {
-    if (!session.ws) return;
-    const dt = 1 / 30;
-    const active = !session.estopped && session.fsm === "walk" && session.cmd.deadman && session.holder === "demo";
-    const want = active ? [session.cmd.vx, session.cmd.vy, session.cmd.wz] : [0, 0, 0];
-    const clamped = [];
-    const lims = [LIMITS.vx, LIMITS.vy, LIMITS.wz];
-    const rates = [LIMITS.ax, LIMITS.ax, LIMITS.awz];
-    for (let i = 0; i < 3; i++) {
-      const target = Math.max(-lims[i], Math.min(lims[i], want[i]));
-      const diff = target - session.vel[i];
-      const maxD = rates[i] * dt;
-      if (Math.abs(diff) > maxD) {
-        session.vel[i] += Math.sign(diff) * maxD;
-        clamped.push(["vx", "vy", "wz"][i]);
-      } else {
-        session.vel[i] = target;
-      }
-    }
-    session.pose[3] += session.vel[2] * dt;
-    const c = Math.cos(session.pose[3]);
-    const s = Math.sin(session.pose[3]);
-    session.pose[0] += (session.vel[0] * c - session.vel[1] * s) * dt;
-    session.pose[1] += (session.vel[0] * s + session.vel[1] * c) * dt;
-    const targetZ = session.fsm === "stand" || session.fsm === "walk" ? 0.79 : 0.54;
-    session.pose[2] += Math.max(-0.25 * dt, Math.min(0.25 * dt, targetZ - session.pose[2]));
+  s.ws = client;
 
-    const half = session.pose[3] * 0.5;
+  // 1.0s heartbeat watchdog (§5.4)
+  s.hbWatchTimer = setInterval(() => {
+    if (!s.connected || s.latched) return;
+    if (Date.now() - s.lastHbAt > 1000) {
+      s.latched = true;
+      s.live = false;
+      s.motionActive = false;
+      s.vel = [0, 0, 0];
+      sendEv("session_stopped", { reason: "a_heartbeat_timeout" });
+      sendEv("client_exit", { rc: 1 });
+    }
+  }, 200);
+
+  // 20 Hz state publisher (§5.4)
+  s.stateTimer = setInterval(() => {
+    if (!s.ws) return;
+    const dt = 0.05;
+    const teleopTimedOut = Date.now() - s.lastTeleopAt > 1000;
+    const canWalk = s.live && !s.latched && !s.motionActive && !teleopTimedOut && s.cmd.mode > 0;
+
+    const targetYaw = Math.atan2(s.cmd.facing[1] || 0, s.cmd.facing[0] || 1);
+    let yawDiff = targetYaw - s.yaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    const wz = s.live && !s.latched ? Math.max(-1.2, Math.min(1.2, yawDiff * 4)) : 0;
+    s.yaw += wz * dt;
+
+    const vx = canWalk ? s.cmd.movement[0] * s.cmd.speed : 0;
+    const vy = canWalk ? s.cmd.movement[1] * s.cmd.speed : 0;
+    s.vel[0] += (vx - s.vel[0]) * Math.min(1, dt * 6);
+    s.vel[1] += (vy - s.vel[1]) * Math.min(1, dt * 6);
+
+    const c = Math.cos(s.yaw);
+    const sn = Math.sin(s.yaw);
+    s.pose[0] += (s.vel[0] * c - s.vel[1] * sn) * dt;
+    s.pose[1] += (s.vel[0] * sn + s.vel[1] * c) * dt;
+
+    const half = s.yaw * 0.5;
     const quat = [Math.cos(half), 0, 0, Math.sin(half)];
 
-    // Provide qpos for backend=sim so StateView can drive MuJoCo FK + three.js
-    let qpos;
-    if (session.backend === "sim") {
-      qpos = new Array(50).fill(0);
-      qpos[0] = session.pose[0];
-      qpos[1] = session.pose[1];
-      qpos[2] = session.pose[2];
-      qpos[3] = quat[0];
-      qpos[4] = quat[1];
-      qpos[5] = quat[2];
-      qpos[6] = quat[3];
-      const speedMag = Math.hypot(session.vel[0], session.vel[1], session.vel[2] * 0.4);
-      if (session.fsm === "walk" && speedMag > 0.02) {
-        session.gait += dt * 1.8 * Math.PI * 2;
-        const amp = Math.min(0.32, speedMag * 0.45);
-        qpos[7] = Math.sin(session.gait) * amp; // left_hip_pitch
-        qpos[10] = Math.max(0, -qpos[7]) * 1.1; // left_knee
-        qpos[13] = Math.sin(session.gait + Math.PI) * amp; // right_hip_pitch
-        qpos[16] = Math.max(0, -qpos[13]) * 1.1; // right_knee
+    const q29 = new Array(29).fill(0);
+    const dq29 = new Array(29).fill(0);
+    const speedMag = Math.hypot(s.vel[0], s.vel[1]);
+    if (speedMag > 0.02) {
+      s.gait += dt * 1.8 * Math.PI * 2;
+      const amp = Math.min(0.32, speedMag * 0.45);
+      q29[0] = Math.sin(s.gait) * amp;
+      q29[3] = Math.max(0, -q29[0]) * 1.1;
+      q29[6] = Math.sin(s.gait + Math.PI) * amp;
+      q29[9] = Math.max(0, -q29[6]) * 1.1;
+    }
+    if (s.motionActive) {
+      s.motionElapsed += dt;
+      if (s.motionElapsed >= s.motionDuration) {
+        s.motionActive = false;
+        sendEv("motion_done", { clip_id: s.motionClip, status: "completed" });
+      } else {
+        const b = s.motionBlend;
+        const blend = Math.min(1, s.motionElapsed / b, (s.motionDuration - s.motionElapsed) / b);
+        const wave = Math.sin(s.motionElapsed * 5.0) * 0.4;
+        q29[22] = -1.4 * blend;
+        q29[23] = (-0.55 + wave * 0.5) * blend;
+        q29[25] = (0.7 + wave) * blend;
       }
     }
 
-    const now = Date.now();
-    session.ws.send({
-      v: 2,
-      type: "teleop.state",
-      seq: ++session.seq,
-      ts: now,
-      payload: {
-        lastCmdSeq: session.lastCmdSeq,
-        backend: session.backend,
-        clock: { robot: now - 14, b: now - 2, a: now },
-        loco: {
-          fsm: session.fsm,
-          allowed: session.estopped ? [] : ALLOWED[session.fsm] || [],
-          cmdVel: [session.cmd.vx, session.cmd.vy, session.cmd.wz],
-          appliedVel: [...session.vel],
-          measVel: [session.vel[0] * 0.96, session.vel[1] * 0.96, session.vel[2] * 0.96],
-        },
-        base: { pos: [session.pose[0], session.pose[1], session.pose[2]], quat, rpy: [0, 0, session.pose[3]] },
-        qpos,
-        safety: {
-          clamped,
-          attitude: { roll: 0.01, pitch: 0.02, limit: 0.35 },
-          watchdog: { a_b: faults.ab, b_c: session.backend === "real" ? faults.bc : "unknown" },
-        },
-        links: {
-          a_b: { rttMs: 0.9 },
-          b_c: session.backend === "real" ? { rttMs: faults.lagMs ? 12 + faults.lagMs * 0.1 : 11.8, loss: 0 } : undefined,
-        },
-        robot: { battery: 0.84, tempMaxC: 48, hardwareEstop: false },
+    const nowSec = Date.now() / 1000;
+    s.ws.send({
+      type: "state",
+      session_id: s.session_id,
+      ts: nowSec,
+      mode_machine: 4,
+      arms: {
+        g1_full_body: { q: q29, dq: dq29 },
+        g1_upper_body: { q: q29.slice(12), dq: dq29.slice(12) },
       },
+      base: { pos: [...s.pose], vel: [...s.vel] },
+      imu: { quat, omega: [0, 0, wz], ts: nowSec },
     });
-  }, 33);
+  }, 50);
 });
 
 server.listen(PORT, () => {
-  console.log(`[mock-a] listening on http://localhost:${PORT} (WS + SSE + REST)`);
-  console.log("[mock-a] commands: lag <ms> | drop ab | drop bc | intercept | deny | deny-reset | kill | ok");
+  console.log(`[mock-a] listening on http://localhost:${PORT} (/api/lease + /ws/control + /ws/video)`);
 });
 
 if (process.stdin.isTTY) {
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: "" });
-  rl.on("line", applyFaultCommand);
+  rl.on("line", (line) => {
+    const t = line.trim();
+    if (t.startsWith("lag ")) {
+      faults.lagMs = Math.max(0, Number(t.split(/\s+/)[1]) || 0);
+      console.log(`[mock-a] lagMs = ${faults.lagMs}`);
+    } else if (t === "ok") {
+      faults.lagMs = 0;
+      console.log("[mock-a] faults cleared");
+    }
+  });
 }

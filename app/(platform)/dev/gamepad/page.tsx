@@ -23,9 +23,25 @@ export default function GamepadPage() {
       <section className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-head">TeleopIntent</div>
         <div className="panel-body kv">
-          <span>速度</span><b className="mono">vx {intent.loco.vx.toFixed(3)} · vy {intent.loco.vy.toFixed(3)} · wz {intent.loco.wz.toFixed(3)}</b>
-          <span>状态</span><b>{intent.deadman ? "deadman 已按下" : "deadman 未按下"} · 速度档 {intent.speedLevel + 1}</b>
-          <span>事件</span><b className="mono">{intent.events.join(", ") || "—"}</b>
+          <span>SONIC mode / speed</span>
+          <b className="mono">
+            mode {intent.mode} · speed {intent.speed.toFixed(2)} m/s
+          </b>
+          <span>movement 单位向量</span>
+          <b className="mono">
+            [{intent.movement.map((v) => v.toFixed(2)).join(", ")}]
+          </b>
+          <span>facing 朝向向量</span>
+          <b className="mono">
+            [{intent.facing.map((v) => v.toFixed(2)).join(", ")}] ({((intent.facingYaw * 180) / Math.PI).toFixed(0)}°)
+          </b>
+          <span>状态</span>
+          <b>
+            {intent.deadman ? "deadman (RT/空格) 已按下" : "deadman 未按下"} · 速度档{" "}
+            {intent.speedLevel + 1}
+          </b>
+          <span>事件</span>
+          <b className="mono">{intent.events.join(", ") || "—"}</b>
         </div>
       </section>
 

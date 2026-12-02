@@ -2,12 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/lib/api/client";
-import { sessionsApi } from "@/lib/api/sessions";
+import { leaseApi } from "@/lib/api/lease";
 import { stationsApi } from "@/lib/api/stations";
-import type { Station } from "@/lib/contract/types";
+import type { LeaseResponse } from "@/lib/contract/edgeProtocol";
+import type { SessionMode, Station } from "@/lib/contract/types";
 import { createIntentReader } from "@/lib/input/intent";
-import { G1_ROBOT_ID, G1_SCENE_ID } from "@/lib/sim/g1";
-import { registerEstopFallback } from "@/lib/teleop/estop";
 import { startCmdLoop } from "@/lib/teleop/loop";
 import { teleop, useTeleop } from "@/lib/teleop/store";
 import { RemoteTransport } from "@/lib/teleop/transport/remote";
@@ -16,7 +15,7 @@ import FsmBar from "./FsmBar";
 import LinkBar from "./LinkBar";
 import LocoPanel from "./LocoPanel";
 import MediaView from "./MediaView";
-import Preflight from "./Preflight";
+import MotionPanel from "./MotionPanel";
 import RealProvisioning from "./RealProvisioning";
 import RealRental from "./RealRental";
 import SessionPanel from "./SessionPanel";
@@ -38,10 +37,12 @@ export default function RemoteRoute({
   const [stations, setStations] = useState<Station[]>([]);
   const [loadingStations, setLoadingStations] = useState(backend === "real");
   const [stationId, setStationId] = useState(initialStationId || "");
+  const [sessionMode, setSessionMode] = useState<SessionMode>(readOnly ? "observe" : "teleop");
+  const [resetSim, setResetSim] = useState(true);
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [lease, setLease] = useState<LeaseResponse | null>(null);
 
   const cleanupRef = useRef<(() => void) | null>(null);
 
@@ -66,10 +67,6 @@ export default function RemoteRoute({
     void fetchStations();
   }, [fetchStations]);
 
-  useEffect(() => {
-    registerEstopFallback((sid) => sessionsApi.estop(sid));
-  }, []);
-
   const teardown = useCallback(() => {
     cleanupRef.current?.();
     cleanupRef.current = null;
@@ -85,29 +82,33 @@ export default function RemoteRoute({
     teleop.reset(true);
 
     try {
-      const created = await sessionsApi.create(
-        backend === "real"
-          ? { backend: "real", stationId }
-          : { backend: "sim", sceneId: G1_SCENE_ID, robotId: G1_ROBOT_ID },
-      );
-      setSessionId(created.id);
+      const acquired = await leaseApi.acquire({
+        backend,
+        station_id: backend === "real" ? stationId : undefined,
+      });
+      setLease(acquired);
+
       teleop.set({
         route: backend,
         session: {
-          id: created.id,
-          stationId: created.stationId,
-          state: created.state,
+          id: acquired.session_id,
+          stationId: backend === "real" ? stationId : undefined,
+          state: "allocating",
           since: Date.now(),
         },
-        preflightPassed: false,
+        harness: { enabled: backend === "sim" ? true : null, pelvisZ: null, releasedAt: null },
+        preflightPassed: true,
       });
 
-      const unsubSse = sessionsApi.events(created.id, (msg) => {
-        teleop.handleServerMessage(msg);
+      const selectedStation = stations.find((s) => s.id === stationId);
+      const transport = new RemoteTransport(acquired.session_id, backend, {
+        wsControlUrl: acquired.ws_control_url,
+        mode: sessionMode,
+        resetSim,
+        host: selectedStation?.host,
       });
-
-      const transport = new RemoteTransport(created.id, backend);
       teleop.setTransport(transport);
+
       const unsubMsg = transport.onMessage((m) => teleop.handleServerMessage(m));
       const unsubLink = transport.onLinkChange((health, rttMs) => {
         teleop.set((prev) => ({
@@ -123,21 +124,24 @@ export default function RemoteRoute({
 
       const ack = await transport.connect();
       teleop.applyHello(ack);
-      const reader = createIntentReader({ limits: ack.loco.limits });
+
+      const reader = createIntentReader({
+        limits: ack.loco.limits,
+        dpadControlsArm: backend === "sim",
+      });
       const stopLoop = startCmdLoop(transport, reader);
 
       cleanupRef.current = () => {
         stopLoop();
         unsubMsg();
         unsubLink();
-        unsubSse();
         transport.close();
       };
     } catch (err) {
-      if (err instanceof ApiError && err.code === "LEASE_CONFLICT") {
+      if (err instanceof ApiError && (err.status === 409 || err.code === "LEASE_CONFLICT")) {
         const d = err.details as { holder?: string; etaS?: number } | undefined;
         setError(
-          `工位已被 ${d?.holder ?? "他人"} 占用${d?.etaS ? `，预计 ${Math.ceil(d.etaS / 60)} 分钟后释放` : ""}`,
+          `租约冲突 (409)：当前已被 ${d?.holder ?? "其他控制者"} 占用${d?.etaS ? `，预计 ${Math.ceil(d.etaS / 60)} 分钟后释放` : ""}`,
         );
       } else {
         setError(err instanceof Error ? err.message : String(err));
@@ -149,9 +153,10 @@ export default function RemoteRoute({
   };
 
   const endSession = async () => {
-    const sid = sessionId;
+    const sid = lease?.session_id;
+    teleop.getTransport()?.gracefulStop?.();
     if (sid) {
-      await sessionsApi.end(sid).catch(() => {});
+      await leaseApi.release(sid).catch(() => {});
     }
     teardown();
     teleop.set({
@@ -161,19 +166,47 @@ export default function RemoteRoute({
 
   const st = store.session.state;
 
-  // 1. Not started yet
   if (st === "idle") {
     if (backend === "sim") {
       return (
         <section className="panel">
-          <div className="panel-head">启动云仿真会话（B headless MuJoCo）</div>
+          <div className="panel-head">启动云仿真会话（B headless MuJoCo · v1.3 双相机 + 显式放绳）</div>
           <div className="panel-body">
             <p className="prepare-note">
-              将通过平台服务器 A 在算力节点 B 启动执行沙盒与 headless MuJoCo，关节状态推回浏览器
-              three.js 渲染。
+              通过平台 A 透传连接 B 端仿真：直接展示 B 端推送的第三视角（<code>camera_third</code>
+              ）与第一人称（<code>camera_4</code>）双路视频，策略就绪后在右侧点击「放绳」即可手柄遥操。
             </p>
-            {error && <p className="wallet-warn">{error}</p>}
-            <div className="form-actions" style={{ marginTop: 12 }}>
+
+            <div style={{ display: "flex", gap: 16, alignItems: "center", marginTop: 12, flexWrap: "wrap" }}>
+              <div>
+                <p className="section-label" style={{ marginTop: 0 }}>会话模式</p>
+                <div className="seg" style={{ width: "auto" }}>
+                  {(["teleop", "auto", "observe"] as SessionMode[]).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      disabled={readOnly && m !== "observe"}
+                      className={sessionMode === m ? "active" : ""}
+                      onClick={() => setSessionMode(m)}
+                    >
+                      {m === "teleop" ? "遥操 (teleop)" : m === "auto" ? "自主站立 (auto)" : "只看 (observe)"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="agree" style={{ marginTop: 14 }}>
+                <input
+                  type="checkbox"
+                  checked={resetSim}
+                  onChange={(e) => setResetSim(e.target.checked)}
+                />
+                建连前自动复位仿真机器人位姿 (reset_sim)
+              </label>
+            </div>
+
+            {error && <p className="wallet-warn" style={{ marginTop: 10 }}>{error}</p>}
+            <div className="form-actions" style={{ marginTop: 14 }}>
               <button type="button" className="btn" onClick={onBack}>
                 返回
               </button>
@@ -183,7 +216,7 @@ export default function RemoteRoute({
                 disabled={busy}
                 onClick={() => void startSession()}
               >
-                {busy ? "创建中…" : "启动云仿真"}
+                {busy ? "连接平台 A 中…" : "启动云仿真"}
               </button>
             </div>
           </div>
@@ -206,8 +239,13 @@ export default function RemoteRoute({
     );
   }
 
-  // 2. Provisioning / queued / failed
-  if (st === "requested" || st === "queued" || st === "allocating" || st === "failed") {
+  if (
+    st === "requested" ||
+    st === "queued" ||
+    st === "allocating" ||
+    st === "starting" ||
+    st === "failed"
+  ) {
     return (
       <RealProvisioning
         state={st}
@@ -220,7 +258,6 @@ export default function RemoteRoute({
     );
   }
 
-  // 3. Ended summary
   if (st === "ending" || st === "ended") {
     const durationS = store.stats.startedAt
       ? Math.round((Date.now() - store.stats.startedAt) / 1000)
@@ -232,6 +269,8 @@ export default function RemoteRoute({
           <div className="kv" style={{ maxWidth: 340 }}>
             <span>会话 ID</span>
             <b className="mono">{store.session.id ?? "—"}</b>
+            <span>结束原因</span>
+            <b className="mono">{store.session.reason || "正常退出"}</b>
             <span>运行时长</span>
             <b className="mono">{durationS} s</b>
             <span>急停次数</span>
@@ -245,7 +284,7 @@ export default function RemoteRoute({
               className="btn primary"
               onClick={() => {
                 teleop.reset();
-                setSessionId(null);
+                setLease(null);
                 onBack();
               }}
             >
@@ -257,39 +296,31 @@ export default function RemoteRoute({
     );
   }
 
-  // 4. Preflight or live operation
-  const showPreflight = !store.preflightPassed && (st === "preflight" || st === "ready");
+  const effectiveReadOnly = readOnly || sessionMode === "observe";
 
   return (
     <>
       <LinkBar />
       <div className="teleop">
         <div className="teleop-main">
-          {showPreflight ? (
-            <>
-              <Preflight
-                onPass={() => teleop.set({ preflightPassed: true })}
-                onCancel={() => void endSession()}
-              />
-              {backend === "real" && sessionId && (
-                <div style={{ height: 220 }}>
-                  <MediaView sessionId={sessionId} />
-                </div>
-              )}
-            </>
-          ) : backend === "real" && sessionId ? (
-            <MediaView sessionId={sessionId} />
-          ) : (
-            <StateView />
-          )}
+          {backend === "real" && lease ? (
+            <MediaView
+              sessionId={lease.session_id}
+              wsVideoUrl={lease.ws_video_url}
+              panoramicWhepUrl={lease.panoramic_whep_url}
+            />
+          ) : lease ? (
+            <StateView sessionId={lease.session_id} wsVideoUrl={lease.ws_video_url} />
+          ) : null}
           <EventLog />
         </div>
 
         <aside className="teleop-aside">
-          <LocoPanel readOnly={readOnly} />
-          <FsmBar readOnly={readOnly} />
+          <LocoPanel readOnly={effectiveReadOnly} />
+          <MotionPanel readOnly={effectiveReadOnly} />
+          <FsmBar readOnly={effectiveReadOnly} />
           <TelemetryPanel />
-          <SessionPanel readOnly={readOnly} onEnd={() => void endSession()} />
+          <SessionPanel readOnly={effectiveReadOnly} onEnd={() => void endSession()} />
         </aside>
       </div>
     </>

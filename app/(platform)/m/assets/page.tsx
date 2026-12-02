@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import SimStage from "@/components/sim/SimStage";
 import { BUILTIN_ROBOT, BUILTIN_SCENE } from "@/lib/sim/builtin";
+import { fileMapFromXml, SimEngine, type SimAssetFiles } from "@/lib/sim/engine";
 import {
   G1_ROBOT_ENTRY,
   G1_ROBOT_ID,
+  G1_ROBOT_MJB_URL,
   G1_ROBOT_NAME,
   G1_ROBOT_STATS,
   G1_SCENE_ENTRY,
@@ -14,14 +16,13 @@ import {
   G1_SCENE_NAME,
   G1_SCENE_STATS,
   G1_SCENE_XML,
-  loadG1RobotFiles,
 } from "@/lib/sim/g1";
-import { SimEngine, fileMapFromXml, type SimAssetFiles } from "@/lib/sim/engine";
 import { parseSimFile } from "@/lib/sim/parse";
 import {
   deleteStoredAsset,
   listStoredAssets,
   saveStoredAsset,
+  updateStoredAssetThumb,
   type AssetKind,
   type AssetStats,
 } from "@/lib/sim/store";
@@ -44,51 +45,62 @@ const TABS: { key: "all" | AssetKind; label: string }[] = [
 type AssetItem = {
   id: string;
   name: string;
+  subtitle: string;
   entry: string;
   files?: SimAssetFiles;
-  loadFiles?: (onProgress?: (loaded: number, total: number) => void) => Promise<SimAssetFiles>;
+  mjbUrl?: string;
   kind: AssetKind;
   builtin?: boolean;
+  tags: string[];
+  thumb?: string;
   stats?: AssetStats | null;
 };
 
 function builtinItems(): AssetItem[] {
   return [
     {
-      id: BUILTIN_SCENE.id,
-      name: BUILTIN_SCENE.name,
-      entry: BUILTIN_SCENE.entry,
-      files: fileMapFromXml(BUILTIN_SCENE.xml, BUILTIN_SCENE.entry),
-      kind: "scene",
+      id: G1_ROBOT_ID,
+      name: G1_ROBOT_NAME,
+      subtitle: "人形机器人 · 29 DoF + Dex3-1 灵巧手",
+      entry: G1_ROBOT_ENTRY,
+      kind: "robot",
       builtin: true,
-      stats: BUILTIN_SCENE.stats,
+      tags: ["MJCF", "宇树", "人形", "双足", "内置"],
+      stats: G1_ROBOT_STATS,
+      mjbUrl: G1_ROBOT_MJB_URL,
     },
     {
       id: BUILTIN_ROBOT.id,
       name: BUILTIN_ROBOT.name,
+      subtitle: "6-DoF 桌面级机械臂与夹爪",
       entry: BUILTIN_ROBOT.entry,
       files: fileMapFromXml(BUILTIN_ROBOT.xml, BUILTIN_ROBOT.entry),
       kind: "robot",
       builtin: true,
+      tags: ["MJCF", "机械臂", "内置"],
       stats: BUILTIN_ROBOT.stats,
     },
     {
       id: G1_SCENE_ID,
       name: G1_SCENE_NAME,
+      subtitle: "标准空旷地面仿真环境",
       entry: G1_SCENE_ENTRY,
       files: fileMapFromXml(G1_SCENE_XML, G1_SCENE_ENTRY),
       kind: "scene",
       builtin: true,
+      tags: ["MJCF", "地面场景", "内置"],
       stats: G1_SCENE_STATS,
     },
     {
-      id: G1_ROBOT_ID,
-      name: G1_ROBOT_NAME,
-      entry: G1_ROBOT_ENTRY,
-      kind: "robot",
+      id: BUILTIN_SCENE.id,
+      name: BUILTIN_SCENE.name,
+      subtitle: "桌面与方块抓取测试场景",
+      entry: BUILTIN_SCENE.entry,
+      files: fileMapFromXml(BUILTIN_SCENE.xml, BUILTIN_SCENE.entry),
+      kind: "scene",
       builtin: true,
-      stats: G1_ROBOT_STATS,
-      loadFiles: loadG1RobotFiles,
+      tags: ["MJCF", "桌面场景", "内置"],
+      stats: BUILTIN_SCENE.stats,
     },
   ];
 }
@@ -100,32 +112,72 @@ function newId() {
   return `asset_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function ThumbPlaceholder({ kind }: { kind: AssetKind }) {
+  return (
+    <div className="plaza-thumb-placeholder">
+      <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4">
+        {kind === "robot" ? (
+          <>
+            <rect x="7" y="4" width="10" height="7" rx="2" />
+            <path d="M9 11v6m6-6v6M5 13h2m10 0h2M9 17h6" />
+          </>
+        ) : (
+          <>
+            <path d="M3 17l9-5 9 5-9 4-9-4z" />
+            <path d="M3 12l9-5 9 5" />
+          </>
+        )}
+      </svg>
+      <span>{KIND_LABEL[kind]}</span>
+    </div>
+  );
+}
+
 export default function AssetsPage() {
   const [items, setItems] = useState<AssetItem[]>(builtinItems);
   const [tab, setTab] = useState<"all" | AssetKind>("all");
-  const [selectedId, setSelectedId] = useState(BUILTIN_SCENE.id);
+  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadKind, setUploadKind] = useState<AssetKind>("robot");
   const [busy, setBusy] = useState("");
-  const [previewBusy, setPreviewBusy] = useState(false);
-  const [previewProgress, setPreviewProgress] = useState("");
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let cancelled = false;
+    setItems((prev) =>
+      prev.map((item) => {
+        if (!item.builtin || item.thumb) return item;
+        try {
+          const cached = localStorage.getItem(`telehub_thumb_${item.id}`);
+          return cached ? { ...item, thumb: cached } : item;
+        } catch {
+          return item;
+        }
+      }),
+    );
     listStoredAssets()
       .then((rows) => {
         if (cancelled) return;
         setItems((prev) => [
           ...prev,
-          ...rows.map((row) => ({
-            id: row.id,
-            name: row.name,
-            entry: row.entry,
-            files: { entry: row.entry, files: row.files },
-            kind: row.kind ?? "bundle",
-            stats: row.stats,
-          })),
+          ...rows.map((row) => {
+            const kind = row.kind ?? "bundle";
+            return {
+              id: row.id,
+              name: row.name,
+              subtitle: `${KIND_LABEL[kind]} · ${row.entry}`,
+              entry: row.entry,
+              files: { entry: row.entry, files: row.files },
+              kind,
+              tags: ["MJCF", "本地上传"],
+              thumb: row.thumb,
+              stats: row.stats,
+            };
+          }),
         ]);
       })
       .catch(() => {});
@@ -133,37 +185,6 @@ export default function AssetsPage() {
       cancelled = true;
     };
   }, []);
-
-  useEffect(() => {
-    const item = items.find((i) => i.id === selectedId);
-    if (!item || item.files || !item.loadFiles) return;
-    let cancelled = false;
-    setPreviewBusy(true);
-    setPreviewProgress("");
-    item
-      .loadFiles((loaded, total) => {
-        setPreviewProgress(`加载 G1 资产 ${loaded}/${total}…`);
-      })
-      .then((files) => {
-        if (!cancelled) {
-          setItems((prev) =>
-            prev.map((i) => (i.id === item.id ? { ...i, files } : i)),
-          );
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setPreviewBusy(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId]);
 
   const handleFile = useCallback(
     async (file: File) => {
@@ -199,14 +220,17 @@ export default function AssetsPage() {
           {
             id,
             name,
+            subtitle: `${KIND_LABEL[uploadKind]} · ${parsed.entry}`,
             entry: parsed.entry,
             files: parsed,
             kind: uploadKind,
+            tags: ["MJCF", "本地上传"],
             stats: assetStats,
           },
           ...prev,
         ]);
-        setSelectedId(id);
+        setUploadOpen(false);
+        setPreviewId(id);
         setTab("all");
         setBusy("");
       } catch (err) {
@@ -222,253 +246,399 @@ export default function AssetsPage() {
     if (!window.confirm(`删除资产「${item.name}」？`)) return;
     await deleteStoredAsset(item.id);
     setItems((prev) => prev.filter((i) => i.id !== item.id));
-    setSelectedId(BUILTIN_SCENE.id);
+    if (previewId === item.id) setPreviewId(null);
   };
 
-  const filtered = tab === "all" ? items : items.filter((i) => i.kind === tab);
-  const selected = items.find((i) => i.id === selectedId) ?? filtered[0];
-
-  const switchTab = (key: "all" | AssetKind) => {
-    setTab(key);
-    const next = key === "all" ? items : items.filter((i) => i.kind === key);
-    if (!next.some((i) => i.id === selectedId) && next[0]) {
-      setSelectedId(next[0].id);
+  const allTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      if (tab !== "all" && item.kind !== tab) continue;
+      for (const t of item.tags) {
+        counts.set(t, (counts.get(t) ?? 0) + 1);
+      }
     }
-  };
+    return Array.from(counts.entries());
+  }, [items, tab]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return items.filter((item) => {
+      if (tab !== "all" && item.kind !== tab) return false;
+      if (activeTag && !item.tags.includes(activeTag)) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.subtitle.toLowerCase().includes(q) ||
+        item.entry.toLowerCase().includes(q) ||
+        item.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [items, tab, activeTag, query]);
+
+  const previewItem = useMemo(
+    () => (previewId ? items.find((i) => i.id === previewId) ?? null : null),
+    [items, previewId],
+  );
 
   const countOf = (key: "all" | AssetKind) =>
     key === "all" ? items.length : items.filter((i) => i.kind === key).length;
 
   const useHref = (item: AssetItem) => {
-    if (item.kind === "scene") return `/m/teleop?scene=${item.id}`;
-    if (item.kind === "robot") return `/m/teleop?robot=${item.id}`;
-    if (item.kind === "bundle") return `/m/teleop?bundle=${item.id}`;
-    return "/m/teleop";
+    if (item.kind === "scene") return `/m/teleop?route=practice&scene=${item.id}`;
+    if (item.kind === "robot") return `/m/teleop?route=practice&robot=${item.id}`;
+    if (item.kind === "bundle") return `/m/teleop?route=practice&bundle=${item.id}`;
+    return "/m/teleop?route=practice";
   };
 
   return (
     <div className="page">
       <div className="page-head">
-        <h1>资产</h1>
-        <p>场景与机器人分开管理，遥操时组合；整包资产按旧格式直接运行</p>
+        <h1>资产广场</h1>
+        <p>机器人、场景与仿真资产管理 · 点击卡片“查看 3D”按需加载预览</p>
         <div className="sp">
-          <span className="chip">本地存储 · IndexedDB</span>
-          <Link className="btn" href="/m/teleop">
-            打开遥操
+          <Link className="btn" href="/m/teleop?route=practice">
+            打开练手
           </Link>
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              setError("");
+              setUploadOpen(true);
+            }}
+          >
+            上传资产
+          </button>
         </div>
       </div>
 
-      <div className="filters" style={{ marginBottom: 12 }}>
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            className={tab === t.key ? "active" : ""}
-            onClick={() => switchTab(t.key)}
-          >
-            {t.label}
-            <span className="count">{countOf(t.key)}</span>
-          </button>
-        ))}
+      <div className="plaza-toolbar" style={{ marginBottom: 14 }}>
+        <div className="plaza-row">
+          <div className="plaza-pills">
+            {TABS.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                className={`plaza-pill${tab === t.key ? " active" : ""}`}
+                onClick={() => {
+                  setTab(t.key);
+                  setActiveTag(null);
+                }}
+              >
+                <span>{t.label}</span>
+                <span className="plaza-pill-count">{countOf(t.key)}</span>
+              </button>
+            ))}
+          </div>
+
+          <input
+            type="search"
+            className="plaza-search"
+            placeholder="搜索名称、文件或标签…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+
+        {allTags.length > 0 && (
+          <div className="plaza-tags">
+            <span className="plaza-tags-label">标签</span>
+            {allTags.map(([tag, count]) => (
+              <button
+                key={tag}
+                type="button"
+                className={`plaza-tag-btn${activeTag === tag ? " active" : ""}`}
+                onClick={() => setActiveTag((cur) => (cur === tag ? null : tag))}
+              >
+                <span>{tag}</span>
+                <span style={{ opacity: 0.65 }}>{count}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {busy && <div className="asset-busy" style={{ marginBottom: 12 }}>{busy}</div>}
-      {error && (
-        <div className="asset-error" style={{ marginBottom: 12 }}>
-          {error}
+      {filtered.length === 0 ? (
+        <section className="panel">
+          <div
+            className="panel-body"
+            style={{ minHeight: 180, display: "grid", placeItems: "center", color: "var(--muted)" }}
+          >
+            没有匹配的仿真资产
+          </div>
+        </section>
+      ) : (
+        <div className="plaza-grid">
+          {filtered.map((item) => {
+            const showImg = item.thumb && !brokenThumbs[item.id];
+            return (
+              <article key={item.id} className="plaza-card">
+                <div className="plaza-thumb" onClick={() => setPreviewId(item.id)}>
+                  <span className="plaza-badge">{KIND_LABEL[item.kind]}</span>
+                  {showImg ? (
+                    <img
+                      src={item.thumb}
+                      alt={item.name}
+                      onError={() => setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }))}
+                    />
+                  ) : (
+                    <ThumbPlaceholder kind={item.kind} />
+                  )}
+                  <button
+                    type="button"
+                    className="plaza-view-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPreviewId(item.id);
+                    }}
+                  >
+                    查看 3D
+                  </button>
+                </div>
+
+                <div className="plaza-body">
+                  <div className="plaza-title" title={item.name}>
+                    {item.name}
+                  </div>
+                  <div className="plaza-sub" title={item.subtitle}>
+                    {item.subtitle}
+                  </div>
+                  <div className="plaza-card-tags">
+                    {item.tags.slice(0, 4).map((t) => (
+                      <span key={t} className="plaza-card-tag">
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="plaza-actions">
+                  <Link className="btn primary" href={useHref(item)}>
+                    在遥操中使用
+                  </Link>
+                  <button type="button" className="btn" onClick={() => setPreviewId(item.id)}>
+                    查看 3D
+                  </button>
+                  {!item.builtin ? (
+                    <button
+                      type="button"
+                      className="plaza-link-btn"
+                      onClick={() => void onDelete(item)}
+                    >
+                      删除
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="plaza-link-btn"
+                      onClick={() => setPreviewId(item.id)}
+                    >
+                      详情
+                    </button>
+                  )}
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
 
-      <div className="asset-grid">
-        <div className="asset-list">
-          {filtered.map((item) => (
-            <div
-              key={item.id}
-              className={`asset-item${item.id === selectedId ? " active" : ""}`}
-              onClick={() => setSelectedId(item.id)}
-            >
-              <div className="row">
-                <span className="name">{item.name}</span>
-                <span style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
-                  <span className="tag-mini">{KIND_LABEL[item.kind]}</span>
-                  {item.builtin && <span className="tag-mini">内置</span>}
-                </span>
+      {previewItem && (
+        <div
+          className="plaza-modal-backdrop"
+          onClick={() => setPreviewId(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="plaza-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="plaza-modal-head">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <h2>{previewItem.name}</h2>
+                <span className="tag-mini">{KIND_LABEL[previewItem.kind]}</span>
+                {previewItem.builtin && <span className="tag-mini">内置</span>}
               </div>
-              <div className="meta mono">{item.entry}</div>
-              <div className="stat">
-                {item.stats ? (
-                  <>
-                    <span>{item.stats.nbody} bodies</span>
-                    <span>{item.stats.njnt} joints</span>
-                    <span>{item.stats.nmesh} meshes</span>
-                  </>
-                ) : (
-                  <span>预览后加载统计</span>
-                )}
-              </div>
+              <button type="button" className="btn" onClick={() => setPreviewId(null)}>
+                关闭
+              </button>
             </div>
-          ))}
 
-          <p className="section-label" style={{ marginTop: 4 }}>
-            上传类别
-          </p>
-          <div className="seg" data-upload-kind>
-            <button
-              type="button"
-              className={uploadKind === "robot" ? "active" : ""}
-              onClick={() => setUploadKind("robot")}
-            >
-              机器人
-            </button>
-            <button
-              type="button"
-              className={uploadKind === "scene" ? "active" : ""}
-              onClick={() => setUploadKind("scene")}
-            >
-              场景
-            </button>
-            <button
-              type="button"
-              className={uploadKind === "environment" ? "active" : ""}
-              onClick={() => setUploadKind("environment")}
-            >
-              环境
-            </button>
-          </div>
-
-          <label
-            className="asset-upload"
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              const file = e.dataTransfer.files[0];
-              if (file) void handleFile(file);
-            }}
-            style={dragging ? { borderColor: "var(--accent)", color: "var(--accent-strong)" } : undefined}
-          >
-            <b>上传仿真资产</b>
-            {uploadKind === "robot"
-              ? "机器人：本体、关节与执行器"
-              : uploadKind === "scene"
-                ? "场景：地面、桌台、道具与相机"
-                : "环境：灯光、材质等叠加内容"}
-            <br />
-            拖入或点击选择 .xml（MJCF）或 .zip（XML + 网格）
-            <input
-              type="file"
-              accept=".xml,.zip"
-              hidden
-              disabled={!!busy}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleFile(file);
-                e.currentTarget.value = "";
+            <SimStage
+              key={previewItem.id}
+              asset={previewItem.files}
+              mjbUrl={previewItem.mjbUrl}
+              name={previewItem.name}
+              single
+              staticPreview
+              onSnapshot={(dataUrl) => {
+                if (!previewItem.thumb) {
+                  setItems((prev) =>
+                    prev.map((i) => (i.id === previewItem.id ? { ...i, thumb: dataUrl } : i)),
+                  );
+                  if (previewItem.builtin) {
+                    try {
+                      localStorage.setItem(`telehub_thumb_${previewItem.id}`, dataUrl);
+                    } catch {
+                      /* ignore */
+                    }
+                  } else {
+                    void updateStoredAssetThumb(previewItem.id, dataUrl);
+                  }
+                }
               }}
+              onStats={(stats) =>
+                setItems((prev) =>
+                  prev.map((i) =>
+                    i.id === previewItem.id
+                      ? {
+                          ...i,
+                          stats: {
+                            nbody: stats.nbody,
+                            njnt: stats.njnt,
+                            nq: stats.nq,
+                            ngeom: stats.ngeom,
+                            nmesh: stats.nmesh,
+                            nu: stats.nu,
+                          },
+                        }
+                      : i,
+                  ),
+                )
+              }
             />
-          </label>
 
-          <div className="meta" style={{ fontSize: 10, color: "var(--muted)", lineHeight: 1.7 }}>
-            组合时场景控制物理与渲染选项，机器人挂载到场景原点；同名对象会阻止启动。
-            环境资产目前支持预览，叠加使用待后续。
-          </div>
-        </div>
-
-        <div className="asset-detail">
-          {!selected.files ? (
-            <section className="panel">
-              <div className="panel-head">资产预览</div>
-              <div
-                className="panel-body"
-                style={{
-                  minHeight: 240,
-                  display: "grid",
-                  placeItems: "center",
-                  color: "var(--muted)",
-                  fontSize: 12,
-                }}
-              >
-                {previewBusy
-                  ? previewProgress || "加载 G1 资产（约 35MB，首次较慢）…"
-                  : "选择资产以预览"}
-              </div>
-            </section>
-          ) : (
-          <SimStage
-            key={selected.id}
-            asset={selected.files}
-            name={selected.name}
-            single
-            staticPreview
-            onStats={(stats) =>
-              setItems((prev) =>
-                prev.map((i) =>
-                  i.id === selected.id
-                    ? {
-                        ...i,
-                        stats: {
-                          nbody: stats.nbody,
-                          njnt: stats.njnt,
-                          nq: stats.nq,
-                          ngeom: stats.ngeom,
-                          nmesh: stats.nmesh,
-                          nu: stats.nu,
-                        },
-                      }
-                    : i,
-                ),
-              )
-            }
-          />
-          )}
-
-          <section className="panel">
-            <div className="panel-head">资产信息</div>
-            <div className="panel-body">
-              <div className="kv">
-                <span>名称</span>
-                <b>{selected.name}</b>
-                <span>类别</span>
-                <b>{KIND_LABEL[selected.kind]}</b>
-                <span>入口文件</span>
-                <b className="mono" style={{ fontSize: 10.5 }}>
-                  {selected.entry}
-                </b>
-                <span>来源</span>
-                <b>{selected.builtin ? "平台内置" : "本地上传"}</b>
-                {selected.stats && (
-                  <>
-                    <span>刚体 / 关节</span>
-                    <b className="mono">
-                      {selected.stats.nbody} / {selected.stats.njnt}
-                    </b>
-                    <span>几何 / 网格</span>
-                    <b className="mono">
-                      {selected.stats.ngeom} / {selected.stats.nmesh}
-                    </b>
-                    <span>执行器</span>
-                    <b className="mono">{selected.stats.nu}</b>
-                  </>
-                )}
-              </div>
+            <div className="kv" style={{ gridTemplateColumns: "100px 1fr 100px 1fr" }}>
+              <span>入口文件</span>
+              <b className="mono" style={{ fontSize: 11 }}>
+                {previewItem.entry}
+              </b>
+              <span>来源</span>
+              <b>{previewItem.builtin ? "平台内置" : "本地上传"}</b>
+              {previewItem.stats && (
+                <>
+                  <span>刚体 / 关节</span>
+                  <b className="mono">
+                    {previewItem.stats.nbody} / {previewItem.stats.njnt}
+                  </b>
+                  <span>几何 / 网格</span>
+                  <b className="mono">
+                    {previewItem.stats.ngeom} / {previewItem.stats.nmesh}
+                  </b>
+                </>
+              )}
             </div>
+
             <div className="form-actions">
-              {!selected.builtin && (
-                <button className="btn danger" onClick={() => void onDelete(selected)}>
+              {!previewItem.builtin && (
+                <button
+                  type="button"
+                  className="btn danger"
+                  onClick={() => void onDelete(previewItem)}
+                >
                   删除
                 </button>
               )}
-              <Link className="btn primary" href={useHref(selected)}>
-                {selected.kind === "environment" ? "打开遥操" : "在遥操中使用"}
+              <Link className="btn primary" href={useHref(previewItem)}>
+                在遥操中使用
               </Link>
             </div>
-          </section>
+          </div>
         </div>
-      </div>
+      )}
+
+      {uploadOpen && (
+        <div
+          className="plaza-modal-backdrop"
+          onClick={() => !busy && setUploadOpen(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="plaza-modal" style={{ width: "min(520px, 100%)" }} onClick={(e) => e.stopPropagation()}>
+            <div className="plaza-modal-head">
+              <h2>上传仿真资产</h2>
+              <button
+                type="button"
+                className="btn"
+                disabled={!!busy}
+                onClick={() => setUploadOpen(false)}
+              >
+                关闭
+              </button>
+            </div>
+
+            {busy && <div className="asset-busy">{busy}</div>}
+            {error && <div className="asset-error">{error}</div>}
+
+            <div>
+              <p className="section-label" style={{ marginTop: 0 }}>
+                上传类别
+              </p>
+              <div className="seg" data-upload-kind>
+                <button
+                  type="button"
+                  className={uploadKind === "robot" ? "active" : ""}
+                  onClick={() => setUploadKind("robot")}
+                >
+                  机器人
+                </button>
+                <button
+                  type="button"
+                  className={uploadKind === "scene" ? "active" : ""}
+                  onClick={() => setUploadKind("scene")}
+                >
+                  场景
+                </button>
+                <button
+                  type="button"
+                  className={uploadKind === "environment" ? "active" : ""}
+                  onClick={() => setUploadKind("environment")}
+                >
+                  环境
+                </button>
+              </div>
+            </div>
+
+            <label
+              className="asset-upload"
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragging(false);
+                const file = e.dataTransfer.files[0];
+                if (file) void handleFile(file);
+              }}
+              style={dragging ? { borderColor: "var(--accent)", color: "var(--accent-strong)" } : undefined}
+            >
+              <b>上传仿真资产</b>
+              {uploadKind === "robot"
+                ? "机器人：本体、关节与执行器"
+                : uploadKind === "scene"
+                  ? "场景：地面、桌台、道具与相机"
+                  : "环境：灯光、材质等叠加内容"}
+              <br />
+              拖入或点击选择 .xml（MJCF）或 .zip（XML + 网格）
+              <input
+                type="file"
+                accept=".xml,.zip"
+                hidden
+                disabled={!!busy}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleFile(file);
+                  e.currentTarget.value = "";
+                }}
+              />
+            </label>
+
+            <div className="meta" style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.6 }}>
+              资产将保存在浏览器本地 IndexedDB 中；组合时场景控制物理与渲染选项，机器人挂载到场景原点。
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

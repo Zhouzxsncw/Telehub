@@ -33,12 +33,28 @@ export default function SessionPanel({
   }, [startedAt]);
 
   const active = store.session.state !== "idle" && store.session.state !== "ended";
+  const backend = store.hello?.backend;
+  const canResetSim = (backend === "sim" || backend === "wasm") && !readOnly;
+  const isCloudSim = backend === "sim";
+  const harnessEnabled = store.harness.enabled;
+
+  const toggleHarness = () => {
+    const t = teleop.getTransport();
+    if (!t || readOnly || !isCloudSim) return;
+    t.setHarness?.(!(harnessEnabled ?? true));
+  };
 
   const toggleControl = () => {
     const t = teleop.getTransport();
     if (!t || readOnly) return;
     if (store.control.you) t.releaseControl();
     else t.requestControl();
+  };
+
+  const resetSim = () => {
+    const t = teleop.getTransport();
+    if (!t || readOnly) return;
+    t.resetSim?.();
   };
 
   return (
@@ -54,20 +70,51 @@ export default function SessionPanel({
       </div>
       <div className="panel-body">
         <div className="kv">
-          <span>会话</span>
+          <span>会话 ID</span>
           <b className="mono">{store.session.id ?? "—"}</b>
-          <span>工位 / 模型</span>
-          <b className="mono">{store.session.stationId ?? store.hello?.model ?? "—"}</b>
+          <span>模式 / 策略</span>
+          <b className="mono">
+            {store.hello?.mode ?? "teleop"} · {store.policyLive ? "live" : "预热中"}
+          </b>
           <span>状态</span>
           <b className="mono">{store.session.state}</b>
           <span>已用时长</span>
           <b className="mono">{startedAt ? fmt(elapsed) : "—"}</b>
           <span>控制权</span>
           <b>{store.control.you ? "已持有" : store.control.holder ?? "未持有"}</b>
+          {isCloudSim && (
+            <>
+              <span>仿真挂绳</span>
+              <b className={harnessEnabled ? "pick-warn" : "pick-ok"}>
+                {harnessEnabled === null
+                  ? "未知"
+                  : harnessEnabled
+                    ? "挂住（吊在原地）"
+                    : "已放绳（可行走）"}
+                {store.harness.pelvisZ != null ? ` · z=${store.harness.pelvisZ.toFixed(2)}m` : ""}
+              </b>
+            </>
+          )}
         </div>
 
         {active && (
           <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
+            {isCloudSim && !readOnly && (
+              <button
+                type="button"
+                className={harnessEnabled !== false ? "btn primary block" : "btn block"}
+                disabled={!store.policyLive || store.estop.state !== "normal"}
+                onClick={toggleHarness}
+              >
+                {harnessEnabled !== false ? "放绳（允许自由行走）" : "挂绳（原地吊住）"}
+              </button>
+            )}
+            {canResetSim && (
+              <button type="button" className="btn block" onClick={resetSim}>
+                复位仿真位姿 (reset)
+              </button>
+            )}
+
             <button
               type="button"
               className={store.control.you ? "btn block" : "btn primary block"}
@@ -98,10 +145,11 @@ export default function SessionPanel({
                     style={{ flex: 1 }}
                     onClick={() => {
                       setConfirmEnd(false);
+                      teleop.getTransport()?.gracefulStop?.();
                       onEnd();
                     }}
                   >
-                    确认结束
+                    确认正常结束
                   </button>
                 </div>
               ) : (
@@ -110,7 +158,7 @@ export default function SessionPanel({
                   className="btn danger block"
                   onClick={() => setConfirmEnd(true)}
                 >
-                  结束会话
+                  正常结束会话 (Start / stop)
                 </button>
               ))}
           </div>

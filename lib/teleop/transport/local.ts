@@ -10,32 +10,47 @@ import {
   type ServerMsg,
 } from "@/lib/contract/types";
 import { MjcfRenderer } from "@/lib/render/MjcfRenderer";
-import { SimEngine, type SimAssetFiles } from "@/lib/sim/engine";
-import { PRACTICE_LIMITS, PracticeController } from "@/lib/sim/practice";
+import type { SimAssetFiles } from "@/lib/sim/engine";
+import { PRACTICE_LIMITS } from "@/lib/sim/practice";
+import type { WorkerFrame, WorkerInMsg, WorkerOutMsg } from "@/lib/sim/workerProtocol";
 import type { Transport } from "./types";
+
+export type LocalSource =
+  | { kind: "mjb"; url: string }
+  | { kind: "files"; files: SimAssetFiles };
+
+export type LocalProgress = {
+  phase: "downloading" | "compiling" | "ready";
+  loaded?: number;
+  total?: number;
+};
 
 export class LocalTransport implements Transport {
   readonly backend = "wasm" as const;
   readonly sessionId: string;
 
-  private readonly asset: SimAssetFiles;
+  private readonly source: LocalSource;
   private readonly assetName: string;
+  private readonly onProgress?: (p: LocalProgress) => void;
   private readonly listeners = new Set<(m: ServerMsg) => void>();
+  private readonly pendingFsm = new Map<string, (ack: FsmAckMsg["payload"]) => void>();
 
-  private engine: SimEngine | null = null;
+  private worker: Worker | null = null;
   private renderer: MjcfRenderer | null = null;
-  private controller: PracticeController | null = null;
+  private latestFrame: WorkerFrame | null = null;
   private raf = 0;
   private seqOut = 0;
   private seqIn = 0;
-  private lastCmdSeq = 0;
-  private estopped = false;
-  private lastWarnDamp = 0;
   private closed = false;
 
-  constructor(asset: SimAssetFiles, assetName: string) {
-    this.asset = asset;
+  constructor(
+    source: LocalSource | SimAssetFiles,
+    assetName: string,
+    onProgress?: (p: LocalProgress) => void,
+  ) {
+    this.source = "kind" in source ? source : { kind: "files", files: source };
     this.assetName = assetName;
+    this.onProgress = onProgress;
     this.sessionId = `wasm_${Math.random().toString(36).slice(2, 8)}`;
   }
 
@@ -43,74 +58,170 @@ export class LocalTransport implements Transport {
     for (const fn of this.listeners) fn(msg);
   }
 
-  async connect(): Promise<HelloAckMsg["payload"]> {
-    const engine = await SimEngine.create(this.asset);
-    if (this.closed) {
-      engine.dispose();
-      throw new Error("LocalTransport closed");
+  private postToWorker(msg: WorkerInMsg, transfer?: Transferable[]) {
+    if (!this.worker || this.closed) return;
+    if (transfer && transfer.length > 0) {
+      this.worker.postMessage(msg, transfer);
+    } else {
+      this.worker.postMessage(msg);
     }
-    this.engine = engine;
-    this.renderer = new MjcfRenderer(engine);
-    this.controller = new PracticeController(engine, PRACTICE_LIMITS);
+  }
 
-    let lastTime = performance.now();
-    let lastEmit = 0;
-    const tick = (now: number) => {
-      if (this.closed || !this.controller || !this.renderer) return;
-      const dt = Math.min((now - lastTime) / 1000, 0.05);
-      lastTime = now;
-      const state = this.controller.step(dt, this.lastCmdSeq, this.estopped, now);
-      this.renderer.syncFromEngine();
-      this.renderer.render();
+  connect(): Promise<HelloAckMsg["payload"]> {
+    if (this.closed) {
+      return Promise.reject(new Error("LocalTransport closed"));
+    }
 
-      if (now - lastEmit >= 50) {
-        lastEmit = now;
-        this.emit({
-          v: CONTRACT_VERSION,
-          type: "teleop.state",
-          seq: ++this.seqIn,
-          ts: Date.now(),
-          payload: state,
+    const worker = new Worker(new URL("../../sim/mujoco.worker.ts", import.meta.url), {
+      type: "module",
+    });
+    this.worker = worker;
+
+    return new Promise<HelloAckMsg["payload"]>((resolve, reject) => {
+      let settled = false;
+
+      worker.onerror = (ev) => {
+        const msg = ev.message || "MuJoCo Worker 启动失败";
+        if (!settled) {
+          settled = true;
+          reject(new Error(msg));
+        }
+      };
+
+      worker.onmessage = (ev: MessageEvent<WorkerOutMsg>) => {
+        if (this.closed) return;
+        const msg = ev.data;
+
+        switch (msg.type) {
+          case "progress":
+            this.onProgress?.({
+              phase: msg.phase,
+              loaded: msg.loaded,
+              total: msg.total,
+            });
+            break;
+
+          case "ready": {
+            this.renderer = new MjcfRenderer(msg.sceneDesc);
+            this.renderer.applyFrame(msg.initFrame);
+
+            const renderLoop = () => {
+              if (this.closed || !this.renderer) return;
+              if (this.latestFrame) {
+                this.renderer.applyFrame(this.latestFrame);
+                this.latestFrame = null;
+              }
+              this.renderer.render();
+              this.raf = requestAnimationFrame(renderLoop);
+            };
+            this.raf = requestAnimationFrame(renderLoop);
+
+            if (!settled) {
+              settled = true;
+              resolve({
+                sessionId: this.sessionId,
+                backend: "wasm",
+                mode: "teleop",
+                model: this.assetName,
+                availableClips: ["wave"],
+                policyLive: true,
+                cameras: [
+                  {
+                    id: "ego",
+                    label: "第一人称（WASM）",
+                    path: "浏览器本地",
+                    transport: "local_render",
+                    projection: "rect",
+                    width: 1280,
+                    height: 720,
+                    fps: 60,
+                  },
+                  {
+                    id: "panorama",
+                    label: "第三视角（WASM）",
+                    path: "浏览器本地",
+                    transport: "local_render",
+                    projection: "rect",
+                    width: 1280,
+                    height: 720,
+                    fps: 60,
+                  },
+                ],
+                loco: {
+                  fsmStates: ["damp", "stand", "walk", "sit"],
+                  limits: PRACTICE_LIMITS,
+                },
+                control: { holder: "local", you: true },
+                estop: { state: "normal", hardwareHealthy: true },
+                serverVersions: [2, 2],
+              });
+            }
+            break;
+          }
+
+          case "frame":
+            this.latestFrame = msg.frame;
+            break;
+
+          case "state":
+            this.emit({
+              v: CONTRACT_VERSION,
+              type: "teleop.state",
+              seq: ++this.seqIn,
+              ts: Date.now(),
+              session_id: this.sessionId,
+              payload: msg.payload,
+            });
+            break;
+
+          case "fsmAck": {
+            const cb = this.pendingFsm.get(msg.payload.reqId);
+            if (cb) {
+              this.pendingFsm.delete(msg.payload.reqId);
+              cb(msg.payload);
+            }
+            break;
+          }
+
+          case "event":
+            this.emit({
+              v: CONTRACT_VERSION,
+              type: "event",
+              seq: ++this.seqIn,
+              ts: Date.now(),
+              session_id: this.sessionId,
+              payload: {
+                session_id: this.sessionId,
+                event: msg.event,
+                ts: Date.now() / 1000,
+                data: msg.data,
+              },
+            });
+            break;
+
+          case "error":
+            if (!settled) {
+              settled = true;
+              reject(new Error(msg.message));
+            }
+            break;
+        }
+      };
+
+      if (this.source.kind === "mjb") {
+        this.postToWorker({
+          type: "init",
+          mjbUrl: this.source.url,
+          limits: PRACTICE_LIMITS,
+        });
+      } else {
+        this.postToWorker({
+          type: "init",
+          asset: this.source.files,
+          limits: PRACTICE_LIMITS,
         });
       }
-      this.raf = requestAnimationFrame(tick);
-    };
-    this.raf = requestAnimationFrame(tick);
-
-    return {
-      sessionId: this.sessionId,
-      backend: "wasm",
-      model: this.assetName,
-      cameras: [
-        {
-          id: "ego",
-          label: "第一人称（WASM）",
-          path: "浏览器本地",
-          transport: "local_render",
-          projection: "rect",
-          width: 1280,
-          height: 720,
-          fps: 60,
-        },
-        {
-          id: "panorama",
-          label: "第三视角（WASM）",
-          path: "浏览器本地",
-          transport: "local_render",
-          projection: "rect",
-          width: 1280,
-          height: 720,
-          fps: 60,
-        },
-      ],
-      loco: {
-        fsmStates: ["damp", "stand", "walk", "sit"],
-        limits: PRACTICE_LIMITS,
-      },
-      control: { holder: "local", you: true },
-      estop: { state: "normal", hardwareHealthy: true },
-      serverVersions: [2, 2],
-    };
+    });
   }
 
   attachCanvas(canvas: HTMLCanvasElement, view: "scene" | "ego") {
@@ -122,50 +233,63 @@ export class LocalTransport implements Transport {
   }
 
   setSimulatedLatency(ms: number) {
-    this.controller?.setSimulatedLatency(ms);
+    this.postToWorker({ type: "latency", ms });
   }
 
   sendCmd(c: CmdMsg["payload"]): number {
     this.seqOut += 1;
-    this.lastCmdSeq = this.seqOut;
-    if (this.controller) {
-      const moving = Math.abs(c.loco.vx) > 0.01 || Math.abs(c.loco.vy) > 0.01 || Math.abs(c.loco.wz) > 0.01;
-      if (c.deadman && moving && this.controller.fsm !== "walk" && !this.estopped) {
-        const now = performance.now();
-        if (now - this.lastWarnDamp > 2000) {
-          this.lastWarnDamp = now;
-          this.emit({
-            v: CONTRACT_VERSION,
-            type: "sys.event",
-            seq: ++this.seqIn,
-            ts: Date.now(),
-            payload: {
-              level: "warn",
-              source: "A",
-              msg:
-                this.controller.fsm === "damp"
-                  ? "当前为阻尼状态，需先站立（A / X）再进入行走（X / C）"
-                  : `当前为 ${this.controller.fsm} 状态，请先切换到行走（walk）`,
-            },
-          });
-        }
-      }
-      this.controller.enqueueCmd(c);
-    }
+    this.postToWorker({ type: "cmd", payload: c });
     return this.seqOut;
   }
 
-  async requestFsm(target: LocoFsm): Promise<FsmAckMsg["payload"]> {
-    const reqId = `f-${Date.now()}`;
-    if (this.estopped) {
-      return { reqId, ok: false, code: "ESTOP_LATCHED", message: "急停已锁存，请先复位" };
+  sendMotion(
+    action: "play" | "cancel",
+    clipId: string,
+    opts?: { speed_scale?: number; blend_sec?: number },
+  ): void {
+    this.postToWorker({
+      type: "motion",
+      action,
+      clipId,
+      blendSec: opts?.blend_sec ?? 0.5,
+    });
+  }
+
+  resetSim(): void {
+    this.postToWorker({ type: "reset" });
+  }
+
+  gracefulStop(): void {
+    this.postToWorker({ type: "motion", action: "cancel", clipId: "wave" });
+    this.emit({
+      v: CONTRACT_VERSION,
+      type: "event",
+      seq: ++this.seqIn,
+      ts: Date.now(),
+      session_id: this.sessionId,
+      payload: {
+        session_id: this.sessionId,
+        event: "session_stopped",
+        ts: Date.now() / 1000,
+        data: { reason: "a_request" },
+      },
+    });
+  }
+
+  requestFsm(target: LocoFsm): Promise<FsmAckMsg["payload"]> {
+    const reqId = `f-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (!this.worker || this.closed) {
+      return Promise.resolve({
+        reqId,
+        ok: false,
+        code: "INTERNAL",
+        message: "仿真未就绪",
+      });
     }
-    const res = this.controller?.requestFsm(target) ?? {
-      ok: false,
-      code: "INTERNAL",
-      message: "仿真未就绪",
-    };
-    return { reqId, ...res };
+    return new Promise((resolve) => {
+      this.pendingFsm.set(reqId, resolve);
+      this.postToWorker({ type: "fsm", reqId, target });
+    });
   }
 
   requestControl(): void {
@@ -174,6 +298,7 @@ export class LocalTransport implements Transport {
       type: "control.granted",
       seq: ++this.seqIn,
       ts: Date.now(),
+      session_id: this.sessionId,
       payload: { holder: "local" },
     });
   }
@@ -184,17 +309,18 @@ export class LocalTransport implements Transport {
       type: "control.revoked",
       seq: ++this.seqIn,
       ts: Date.now(),
+      session_id: this.sessionId,
       payload: { holder: null, reason: "user_release" },
     });
   }
 
   async estop(_source: EstopMsg["payload"]["source"]): Promise<EstopAckMsg["payload"]> {
-    this.estopped = true;
+    this.postToWorker({ type: "estop", latched: true });
     return { reqId: `e-${Date.now()}`, hops: { a: true, b: true }, latched: true };
   }
 
   async resetEstop(): Promise<EstopResetAckMsg["payload"]> {
-    this.estopped = false;
+    this.postToWorker({ type: "estop", latched: false });
     return { reqId: `r-${Date.now()}`, ok: true };
   }
 
@@ -208,11 +334,22 @@ export class LocalTransport implements Transport {
   close(): void {
     this.closed = true;
     cancelAnimationFrame(this.raf);
+    for (const resolve of this.pendingFsm.values()) {
+      resolve({ reqId: "", ok: false, code: "INTERNAL", message: "会话已关闭" });
+    }
+    this.pendingFsm.clear();
+    if (this.worker) {
+      try {
+        this.worker.postMessage({ type: "dispose" } satisfies WorkerInMsg);
+      } catch {
+        /* ignore */
+      }
+      this.worker.terminate();
+      this.worker = null;
+    }
     this.renderer?.dispose();
-    this.engine?.dispose();
     this.renderer = null;
-    this.engine = null;
-    this.controller = null;
+    this.latestFrame = null;
     this.listeners.clear();
   }
 }

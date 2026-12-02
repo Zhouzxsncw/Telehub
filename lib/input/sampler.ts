@@ -92,7 +92,9 @@ class InputSampler {
       for (const fn of this.estopListeners) fn();
     }
     if (this.isEditable(event.target)) return;
-    if ([...Object.values(KEYS), "1", "2", "3"].includes(key)) event.preventDefault();
+    if (key === " " || ["arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) {
+      event.preventDefault();
+    }
     if (this.keys.has(key) && !this.snapshot.focusLost) return;
     this.keys.add(key);
     this.snapshot = {

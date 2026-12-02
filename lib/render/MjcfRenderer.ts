@@ -1,7 +1,16 @@
 import * as THREE from "three";
 import type { SimEngine } from "@/lib/sim/engine";
+import type { GeomDescriptor, SceneDescriptor, WorkerFrame } from "@/lib/sim/workerProtocol";
 
 export type RenderView = "scene" | "ego";
+
+function buildGeometryFromArrays(verts: Float32Array, indices: Uint32Array): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(verts, 3));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  geometry.computeVertexNormals();
+  return geometry;
+}
 
 function buildMeshGeometry(model: any, meshId: number): THREE.BufferGeometry | null {
   if (meshId < 0 || meshId >= model.nmesh) return null;
@@ -20,15 +29,105 @@ function buildMeshGeometry(model: any, meshId: number): THREE.BufferGeometry | n
   const indices =
     fSlice instanceof Uint32Array ? fSlice : new Uint32Array(fSlice as ArrayLike<number>);
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.BufferAttribute(verts, 3));
-  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-  geometry.computeVertexNormals();
-  return geometry;
+  return buildGeometryFromArrays(verts, indices);
+}
+
+function descriptorFromEngine(engine: SimEngine): {
+  desc: SceneDescriptor;
+  meshGeoById: Map<number, THREE.BufferGeometry>;
+  rootName: string | null;
+  headName: string | null;
+} {
+  const geoms: GeomDescriptor[] = [];
+  const meshGeoById = new Map<number, THREE.BufferGeometry>();
+
+  for (let gid = 0; gid < engine.model.ngeom; gid++) {
+    const g = engine.model.geom(gid);
+    const type = Number(g.type);
+    if (!Number.isFinite(type)) continue;
+    if (Number(g.group) === 3) continue;
+    const size = Array.from(g.size as ArrayLike<number>);
+    const rgba = Array.from(g.rgba as ArrayLike<number>);
+    const dataid = Number(g.dataid);
+    geoms.push({
+      gid,
+      type,
+      size: [size[0] ?? 0, size[1] ?? 0, size[2] ?? 0],
+      rgba: [rgba[0] ?? 0.7, rgba[1] ?? 0.7, rgba[2] ?? 0.7, rgba[3] ?? 1],
+      dataid,
+    });
+    if (type === 7 && !meshGeoById.has(dataid)) {
+      const geo = buildMeshGeometry(engine.model, dataid);
+      if (geo) meshGeoById.set(dataid, geo);
+    }
+  }
+
+  const bodyNames: string[] = [];
+  const points: THREE.Vector3[] = [];
+  for (let i = 1; i < engine.stats.nbody; i++) {
+    try {
+      const b = engine.data.body(i);
+      if (b?.name) bodyNames.push(b.name);
+      const p = b.xpos as ArrayLike<number>;
+      points.push(new THREE.Vector3(p[0], p[1], p[2]));
+    } catch {
+      /* skip */
+    }
+  }
+
+  const center = new THREE.Vector3();
+  points.forEach((p) => center.add(p));
+  if (points.length) center.divideScalar(points.length);
+  else center.set(0, 0, 0.6);
+
+  let radius = 0.6;
+  points.forEach((p) => {
+    radius = Math.max(radius, p.distanceTo(center));
+  });
+  radius = Math.min(Math.max(radius, 0.6), 2.5);
+
+  const pickBody = (candidates: string[], contains = false) => {
+    for (const c of candidates) {
+      const exact = bodyNames.find((n) => n.toLowerCase() === c);
+      if (exact) return exact;
+    }
+    if (contains) {
+      for (const c of candidates) {
+        const hit = bodyNames.find((n) => n.toLowerCase().includes(c));
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  const rootName =
+    pickBody(["pelvis", "base", "torso", "trunk", "chassis", "body"], true) ??
+    bodyNames[0] ??
+    null;
+  const headName = pickBody(["head"], true);
+
+  return {
+    desc: {
+      ngeom: engine.model.ngeom,
+      geoms,
+      meshes: [],
+      center: [center.x, center.y, center.z],
+      radius,
+      hasRoot: rootName !== null,
+      hasHead: headName !== null,
+    },
+    meshGeoById,
+    rootName,
+    headName,
+  };
+}
+
+function isSceneDescriptor(source: SimEngine | SceneDescriptor): source is SceneDescriptor {
+  return "geoms" in source && Array.isArray(source.geoms);
 }
 
 export class MjcfRenderer {
-  private readonly engine: SimEngine;
+  private readonly engine: SimEngine | null;
   private readonly scene: THREE.Scene;
   private readonly objectByGeom = new Map<number, THREE.Object3D>();
   private readonly geomObjType: number;
@@ -48,10 +147,33 @@ export class MjcfRenderer {
   private readonly lookAt = new THREE.Vector3();
   private readonly camTarget = new THREE.Vector3();
 
-  constructor(engine: SimEngine, opts?: { background?: number }) {
-    this.engine = engine;
+  constructor(source: SimEngine | SceneDescriptor, opts?: { background?: number }) {
     this.bg = opts?.background ?? 0xdfeae3;
-    this.geomObjType = engine.mj.mjtObj.mjOBJ_GEOM.value;
+
+    let desc: SceneDescriptor;
+    let meshGeoById: Map<number, THREE.BufferGeometry>;
+
+    if (isSceneDescriptor(source)) {
+      this.engine = null;
+      this.geomObjType = 0;
+      this.rootName = null;
+      this.headName = null;
+      desc = source;
+      meshGeoById = new Map();
+      for (const m of source.meshes) {
+        meshGeoById.set(m.meshId, buildGeometryFromArrays(m.verts, m.indices));
+      }
+    } else {
+      this.engine = source;
+      this.geomObjType = source.mj.mjtObj.mjOBJ_GEOM.value;
+      const built = descriptorFromEngine(source);
+      desc = built.desc;
+      meshGeoById = built.meshGeoById;
+      this.rootName = built.rootName;
+      this.headName = built.headName;
+    }
+
+    this.radius = desc.radius;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(this.bg);
@@ -88,13 +210,8 @@ export class MjcfRenderer {
 
     const unitSphere = new THREE.SphereGeometry(1, 28, 18);
 
-    for (let gid = 0; gid < engine.model.ngeom; gid++) {
-      const g = engine.model.geom(gid);
-      const type = Number(g.type);
-      if (!Number.isFinite(type)) continue;
-      if (Number(g.group) === 3) continue;
-      const size = Array.from(g.size as ArrayLike<number>);
-      const rgba = Array.from(g.rgba as ArrayLike<number>);
+    for (const g of desc.geoms) {
+      const { gid, type, size, rgba, dataid } = g;
       const color = new THREE.Color(rgba[0], rgba[1], rgba[2]);
       const material = new THREE.MeshStandardMaterial({
         color,
@@ -124,7 +241,7 @@ export class MjcfRenderer {
       } else if (type === 6) {
         geometry = new THREE.BoxGeometry(size[0] * 2, size[1] * 2, size[2] * 2);
       } else if (type === 7) {
-        geometry = buildMeshGeometry(engine.model, Number(g.dataid));
+        geometry = meshGeoById.get(dataid) ?? null;
       }
 
       if (!geometry) continue;
@@ -136,50 +253,7 @@ export class MjcfRenderer {
       this.objectByGeom.set(gid, mesh);
     }
 
-    const bodyNames: string[] = [];
-    const points: THREE.Vector3[] = [];
-    for (let i = 1; i < engine.stats.nbody; i++) {
-      try {
-        const b = engine.data.body(i);
-        if (b?.name) bodyNames.push(b.name);
-        const p = b.xpos as ArrayLike<number>;
-        points.push(new THREE.Vector3(p[0], p[1], p[2]));
-      } catch {
-        /* skip */
-      }
-    }
-
-    const center = new THREE.Vector3();
-    points.forEach((p) => center.add(p));
-    if (points.length) center.divideScalar(points.length);
-    else center.set(0, 0, 0.6);
-
-    let radius = 0.6;
-    points.forEach((p) => {
-      radius = Math.max(radius, p.distanceTo(center));
-    });
-    this.radius = Math.min(Math.max(radius, 0.6), 2.5);
-
-    const pickBody = (candidates: string[], contains = false) => {
-      for (const c of candidates) {
-        const exact = bodyNames.find((n) => n.toLowerCase() === c);
-        if (exact) return exact;
-      }
-      if (contains) {
-        for (const c of candidates) {
-          const hit = bodyNames.find((n) => n.toLowerCase().includes(c));
-          if (hit) return hit;
-        }
-      }
-      return null;
-    };
-
-    this.rootName =
-      pickBody(["pelvis", "base", "torso", "trunk", "chassis", "body"], true) ??
-      bodyNames[0] ??
-      null;
-    this.headName = pickBody(["head"], true);
-
+    const center = new THREE.Vector3(desc.center[0], desc.center[1], desc.center[2]);
     this.sceneCam = new THREE.PerspectiveCamera(50, 16 / 9, 0.02, this.radius * 24);
     this.sceneCam.up.set(0, 0, 1);
     this.sceneCam.position.set(
@@ -223,8 +297,83 @@ export class MjcfRenderer {
     }
   }
 
+  private updateCameras(
+    base: { pos: ArrayLike<number>; mat: ArrayLike<number> } | null,
+    head: { pos: ArrayLike<number>; mat: ArrayLike<number> } | null,
+  ): void {
+    if (base) {
+      const bx = base.pos[0];
+      const by = base.pos[1];
+      const bz = base.pos[2];
+      this.camTarget.set(bx, by, bz + 0.15);
+      this.sceneCam.position.set(
+        bx + this.radius * 1.7,
+        by - this.radius * 1.7,
+        Math.max(0.9, bz + this.radius * 0.7),
+      );
+      this.sceneCam.lookAt(this.camTarget);
+    }
+
+    if (head) {
+      const hx = head.pos[0];
+      const hy = head.pos[1];
+      const hz = head.pos[2];
+      const hm = head.mat;
+      this.ax.set(hm[0], hm[3], hm[6]);
+      this.az.set(hm[2], hm[5], hm[8]);
+      this.eye.set(
+        hx + this.ax.x * 0.12 + this.az.x * 0.02,
+        hy + this.ax.y * 0.12 + this.az.y * 0.02,
+        hz + this.ax.z * 0.12 + this.az.z * 0.02,
+      );
+      this.egoCam.position.copy(this.eye);
+      this.lookAt.set(
+        hx + this.ax.x * 1.2 - this.az.x * 0.08,
+        hy + this.ax.y * 1.2 - this.az.y * 0.08,
+        hz + this.ax.z * 1.2 - this.az.z * 0.08,
+      );
+      this.egoCam.lookAt(this.lookAt);
+    } else if (base) {
+      const x = base.pos[0];
+      const y = base.pos[1];
+      const z = base.pos[2];
+      const m = base.mat;
+      this.ax.set(m[0], m[3], m[6]);
+      this.ay.set(m[1], m[4], m[7]);
+      this.az.set(m[2], m[5], m[8]);
+      this.eye.set(
+        x - this.ax.x * this.radius * 0.5 + this.ay.x * this.radius * 0.35 + this.az.x * this.radius * 0.85,
+        y - this.ax.y * this.radius * 0.5 + this.ay.y * this.radius * 0.35 + this.az.y * this.radius * 0.85,
+        z - this.ax.z * this.radius * 0.5 + this.ay.z * this.radius * 0.35 + this.az.z * this.radius * 0.85,
+      );
+      this.egoCam.position.copy(this.eye);
+      this.lookAt.set(
+        x + this.ax.x * this.radius * 1.2 - this.az.x * this.radius * 0.25,
+        y + this.ax.y * this.radius * 1.2 - this.az.y * this.radius * 0.25,
+        z + this.ax.z * this.radius * 1.2 - this.az.z * this.radius * 0.25,
+      );
+      this.egoCam.lookAt(this.lookAt);
+    }
+  }
+
+  applyFrame(frame: WorkerFrame): void {
+    const { xpos, xquat, rootPos, rootMat, headPos, headMat } = frame;
+    for (const [gid, obj] of this.objectByGeom) {
+      const pOff = gid * 3;
+      const qOff = gid * 4;
+      if (pOff + 2 >= xpos.length || qOff + 3 >= xquat.length) continue;
+      obj.position.set(xpos[pOff], xpos[pOff + 1], xpos[pOff + 2]);
+      obj.quaternion.set(xquat[qOff], xquat[qOff + 1], xquat[qOff + 2], xquat[qOff + 3]);
+    }
+    this.updateCameras(
+      rootPos && rootMat ? { pos: rootPos, mat: rootMat } : null,
+      headPos && headMat ? { pos: headPos, mat: headMat } : null,
+    );
+  }
+
   syncFromEngine(): void {
     const e = this.engine;
+    if (!e) return;
     e.updateScene();
 
     for (let i = 0; i < e.geomCount; i++) {
@@ -245,54 +394,8 @@ export class MjcfRenderer {
     }
 
     const base = this.rootName ? e.bodyPose(this.rootName) : null;
-    if (base) {
-      const [bx, by, bz] = base.pos;
-      this.camTarget.set(bx, by, bz + 0.15);
-      this.sceneCam.position.set(
-        bx + this.radius * 1.7,
-        by - this.radius * 1.7,
-        Math.max(0.9, bz + this.radius * 0.7),
-      );
-      this.sceneCam.lookAt(this.camTarget);
-    }
-
     const head = this.headName ? e.bodyPose(this.headName) : null;
-    if (head) {
-      const [hx, hy, hz] = head.pos;
-      const hm = head.mat;
-      this.ax.set(hm[0], hm[3], hm[6]);
-      this.az.set(hm[2], hm[5], hm[8]);
-      this.eye.set(
-        hx + this.ax.x * 0.12 + this.az.x * 0.02,
-        hy + this.ax.y * 0.12 + this.az.y * 0.02,
-        hz + this.ax.z * 0.12 + this.az.z * 0.02,
-      );
-      this.egoCam.position.copy(this.eye);
-      this.lookAt.set(
-        hx + this.ax.x * 1.2 - this.az.x * 0.08,
-        hy + this.ax.y * 1.2 - this.az.y * 0.08,
-        hz + this.ax.z * 1.2 - this.az.z * 0.08,
-      );
-      this.egoCam.lookAt(this.lookAt);
-    } else if (base) {
-      const [x, y, z] = base.pos;
-      const m = base.mat;
-      this.ax.set(m[0], m[3], m[6]);
-      this.ay.set(m[1], m[4], m[7]);
-      this.az.set(m[2], m[5], m[8]);
-      this.eye.set(
-        x - this.ax.x * this.radius * 0.5 + this.ay.x * this.radius * 0.35 + this.az.x * this.radius * 0.85,
-        y - this.ax.y * this.radius * 0.5 + this.ay.y * this.radius * 0.35 + this.az.y * this.radius * 0.85,
-        z - this.ax.z * this.radius * 0.5 + this.ay.z * this.radius * 0.35 + this.az.z * this.radius * 0.85,
-      );
-      this.egoCam.position.copy(this.eye);
-      this.lookAt.set(
-        x + this.ax.x * this.radius * 1.2 - this.az.x * this.radius * 0.25,
-        y + this.ax.y * this.radius * 1.2 - this.az.y * this.radius * 0.25,
-        z + this.ax.z * this.radius * 1.2 - this.az.z * this.radius * 0.25,
-      );
-      this.egoCam.lookAt(this.lookAt);
-    }
+    this.updateCameras(base, head);
   }
 
   render(): void {

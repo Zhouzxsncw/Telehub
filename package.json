@@ -3,12 +3,13 @@
   "version": "0.2.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -H 0.0.0.0 -p 3000",
     "build": "next build",
-    "start": "next start",
+    "start": "next start -H 0.0.0.0 -p 3000",
     "mock": "node scripts/mock-a.mjs",
-    "predev": "node scripts/copy-mujoco.mjs",
-    "prebuild": "node scripts/copy-mujoco.mjs"
+    "build:mjb": "node scripts/build-mjb.mjs",
+    "predev": "node scripts/copy-mujoco.mjs && node scripts/build-mjb.mjs",
+    "prebuild": "node scripts/copy-mujoco.mjs && node scripts/build-mjb.mjs"
   },
   "dependencies": {
     "@mujoco/mujoco": "^4.0.1",
