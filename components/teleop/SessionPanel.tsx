@@ -57,6 +57,18 @@ export default function SessionPanel({
     t.resetSim?.();
   };
 
+  const confirmRamp = () => {
+    const t = teleop.getTransport();
+    if (!t || readOnly) return;
+    t.rampConfirm?.();
+  };
+
+  const resetBridgeEstop = () => {
+    const t = teleop.getTransport();
+    if (!t || readOnly) return;
+    void t.resetEstop();
+  };
+
   return (
     <section className="panel">
       <div className="panel-head">
@@ -74,7 +86,7 @@ export default function SessionPanel({
           <b className="mono">{store.session.id ?? "—"}</b>
           <span>模式 / 策略</span>
           <b className="mono">
-            {store.hello?.mode ?? "teleop"} · {store.policyLive ? "live" : "预热中"}
+            {store.hello?.mode ?? "teleop"} · {store.profile} · {store.policyLive ? "live" : store.phase ?? "预热中"}
           </b>
           <span>状态</span>
           <b className="mono">{store.session.state}</b>
@@ -99,6 +111,24 @@ export default function SessionPanel({
 
         {active && (
           <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
+            {store.needEstopReset && !readOnly && (
+              <button
+                type="button"
+                className="btn danger block"
+                onClick={resetBridgeEstop}
+              >
+                人工复位桥急停 (reset_estop)
+              </button>
+            )}
+            {store.waitConfirm && !readOnly && (
+              <button
+                type="button"
+                className="btn primary block"
+                onClick={confirmRamp}
+              >
+                现场确认无误 · 进入 RL (ramp_confirm)
+              </button>
+            )}
             {isCloudSim && !readOnly && (
               <button
                 type="button"

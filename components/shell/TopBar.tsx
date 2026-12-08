@@ -14,14 +14,23 @@ export default function TopBar({
 }) {
   const pathname = usePathname();
   const mod = moduleForPath(pathname);
-  const isTeleop = mod?.id === "teleop";
+  const modeBadge =
+    mod?.id === "sandbox"
+      ? "本地 WASM 沙盒"
+      : mod?.id === "workspace"
+        ? "云端实验室"
+        : mod?.id === "stations"
+          ? "工位调度台"
+          : mod?.id === "guide"
+            ? "使用指南 & 契约"
+            : "平台控制台";
   const runId = pathname.startsWith("/m/tasks/run_") ? pathname.split("/").pop() : null;
   const envName = process.env.NEXT_PUBLIC_ENV_NAME || "dev";
   const isMock = process.env.NEXT_PUBLIC_MOCK === "1";
 
   return (
     <header className="topbar">
-      <Link className="brand" href="/m/teleop">
+      <Link className="brand" href="/m/workspace">
         <span className="brand-mark">T</span>
         <span className="brand-name">TeleHub</span>
       </Link>
@@ -44,7 +53,7 @@ export default function TopBar({
         {envName}
       </span>
 
-      <span className="chip">{isTeleop ? "遥操工作区" : "平台控制台"}</span>
+      <span className="chip">{modeBadge}</span>
 
       <div className="top-right">
         {isMock && <span className="demo-tag">MOCK</span>}

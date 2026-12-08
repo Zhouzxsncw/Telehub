@@ -1,45 +1,69 @@
 import asyncio
 import json
 import logging
+import time
 
 from fastapi import WebSocket, WebSocketDisconnect
 import websockets
 
 from .config import settings
-from .lease_manager import lease_manager
+from .models import SessionStatus
+from .resource_manager import ActiveWsSession, resource_manager
 
 logger = logging.getLogger("telehub.proxy")
 
 
-async def proxy_control_ws(browser_ws: WebSocket, session_id: str) -> None:
+async def proxy_control_ws(
+    browser_ws: WebSocket,
+    ws_session: ActiveWsSession,
+    public_base_url: str = "http://127.0.0.1:8000",
+) -> None:
     """
-    主控通道双向透传代理（mvp_python_react.md §5.3）：
-    - 原样转发 A↔B v1.2 JSON
-    - 若为 connect 且 backend=="real" 且未填 host，自动注入 REAL_ORIN_HOST
-    - 任一侧断开时向 B 转发 stop 并自动释放租约，防止死锁
+    主控通道双向透传代理（支持 Layer 1 云仿真多并发 & Layer 2 真机 1:1 排他）：
+    - 原样转发 A↔B v1.5/v2.0 JSON（含 switch_control / log / VLA 事件）
+    - 若为 connect：自动注入工位 orin_host (real) 与服务端校验后的 runtime (VLA/WBC 策略与场景包)
+    - 断开时向 B 发 stop；云仿真会话立即释放配额，真机租约更新活跃时间戳
     """
-    upstream_url = settings.edge_b_control_url
+    session_id = ws_session.session_id
+    upstream_url = f"ws://{ws_session.edge_b_host}:{ws_session.edge_b_port}/control"
+    runtime_payload = resource_manager.build_runtime_payload(
+        ws_session.policy_artifact_id,
+        ws_session.scene_artifact_id,
+        public_base_url,
+    )
+
+    if ws_session.kind == "sim":
+        resource_manager.mark_sim_session_status(session_id, SessionStatus.LIVE)
+
     try:
         async with websockets.connect(upstream_url, max_size=262144) as edge_ws:
+            sent_at: dict[int, float] = {}
+
             async def browser_to_b() -> None:
                 try:
                     while True:
                         text = await browser_ws.receive_text()
                         try:
                             msg = json.loads(text)
-                            if (
-                                isinstance(msg, dict)
-                                and msg.get("type") == "connect"
-                                and msg.get("backend") == "real"
-                                and not msg.get("host")
-                            ):
-                                msg["host"] = settings.real_orin_host
-                                text = json.dumps(msg)
+                            if isinstance(msg, dict) and msg.get("type") == "heartbeat" and isinstance(msg.get("seq"), int):
+                                if len(sent_at) >= 128:
+                                    sent_at.pop(next(iter(sent_at)))
+                                sent_at[msg["seq"]] = time.monotonic()
+                            if isinstance(msg, dict) and msg.get("type") == "connect":
+                                mutated = False
+                                if msg.get("backend") == "real" and not msg.get("host"):
+                                    msg["host"] = ws_session.orin_host or settings.real_orin_host
+                                    mutated = True
+                                if runtime_payload is not None:
+                                    # 始终以服务端 DB 验签后的资产为准，防止前端篡改未验签 URL
+                                    msg["runtime"] = runtime_payload
+                                    mutated = True
+                                if mutated:
+                                    text = json.dumps(msg)
                         except json.JSONDecodeError:
                             pass
                         await edge_ws.send(text)
                 except WebSocketDisconnect:
-                    # 浏览器断开兜底：通知 B 正常停止，随后释放租约
                     try:
                         await edge_ws.send(json.dumps({"type": "stop", "session_id": session_id}))
                     except Exception:
@@ -51,6 +75,13 @@ async def proxy_control_ws(browser_ws: WebSocket, session_id: str) -> None:
                         if isinstance(raw, bytes):
                             await browser_ws.send_bytes(raw)
                         else:
+                            if '"heartbeat_ack"' in raw:
+                                msg = json.loads(raw)
+                                if msg.get("type") == "heartbeat_ack" and msg.get("session_id") == session_id:
+                                    start = sent_at.pop(msg.get("seq"), None)
+                                    if start is not None:
+                                        msg["a_b_rtt_ms"] = round((time.monotonic() - start) * 1000, 1)
+                                        raw = json.dumps(msg)
                             await browser_ws.send_text(raw)
                 except Exception:
                     pass
@@ -68,6 +99,8 @@ async def proxy_control_ws(browser_ws: WebSocket, session_id: str) -> None:
                     logger.warning("control proxy task error: %s", t.exception())
     except Exception as exc:
         logger.warning("Failed to connect upstream B control (%s): %s", upstream_url, exc)
+        if ws_session.kind == "sim":
+            resource_manager.mark_sim_session_status(session_id, SessionStatus.ERROR)
         try:
             await browser_ws.send_text(
                 json.dumps(
@@ -83,19 +116,25 @@ async def proxy_control_ws(browser_ws: WebSocket, session_id: str) -> None:
         except Exception:
             pass
     finally:
-        await lease_manager.release(session_id)
+        if ws_session.kind == "sim":
+            resource_manager.end_sim_session(session_id)
+        else:
+            resource_manager.touch_real_lease_by_session(session_id)
         try:
             await browser_ws.close()
         except Exception:
             pass
 
 
-async def proxy_video_ws(browser_ws: WebSocket, session_id: str, cam: str = "camera_4") -> None:
+async def proxy_video_ws(browser_ws: WebSocket, ws_session: ActiveWsSession, cam: str = "camera_4") -> None:
     """
-    视频通道纯 Binary 帧透传代理（v1.3 支持 cam=camera_4 / camera_third）：
+    视频通道纯 Binary 帧透传代理（支持 cam=camera_4 / camera_third）：
     receive_bytes → send_bytes，零解码零序列化。
     """
-    upstream_url = settings.edge_b_video_url(session_id, cam)
+    upstream_url = (
+        f"ws://{ws_session.edge_b_host}:{ws_session.edge_b_port}/video"
+        f"?session_id={ws_session.session_id}&cam={cam}"
+    )
     try:
         async with websockets.connect(upstream_url, max_size=4 * 1024 * 1024) as edge_ws:
             async def b_to_browser() -> None:

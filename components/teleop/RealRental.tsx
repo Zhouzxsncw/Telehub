@@ -2,6 +2,17 @@
 
 import type { Station } from "@/lib/contract/types";
 
+import { browserId } from "@/lib/api/browserId";
+
+function stationStatus(st: Station) {
+  if (st.status === "maintenance" || st.status === "offline") return st.readiness?.error || "工位暂不可用";
+  if (st.allocation?.holder && st.allocation.holder !== browserId()) return `工位已由其他浏览器分配（${st.allocation.holder}）`;
+  if (st.readiness?.activeBackend) return `仍有 ${st.readiness.activeBackend} 会话，请先正常结束`;
+  if (st.readiness && !st.readiness.ready) return st.readiness.error || "等待执行端就绪";
+  if (st.allocation?.holder === browserId()) return "本浏览器已分配工位";
+  return st.status === "idle" ? "空闲" : "工位占用中";
+}
+
 export default function RealRental({
   stations,
   loading,
@@ -26,7 +37,7 @@ export default function RealRental({
   onRefresh: () => void;
 }) {
   const selected = stations.find((s) => s.id === stationId) ?? stations[0];
-  const ready = Boolean(selected && agreed && !busy);
+  const ready = Boolean(selected && agreed && !busy && selected.allocation?.holder === browserId() && selected.allocation.simVerified && selected.readiness?.ready && !selected.readiness.activeBackend);
 
   return (
     <section className="panel">
@@ -74,11 +85,7 @@ export default function RealRental({
                     </span>
                     <span>
                       <em className={st.status === "idle" ? "pick-ok" : "pick-warn"}>
-                        {st.status === "idle"
-                          ? "空闲"
-                          : st.status === "busy"
-                            ? `占用中 (${st.holder ?? "他人"})${st.etaS ? ` · 预计 ${Math.ceil(st.etaS / 60)} 分钟` : ""}`
-                            : st.status}
+                        {stationStatus(st)}
                       </em>
                     </span>
                   </button>
@@ -98,7 +105,7 @@ export default function RealRental({
                   <b>{selected.location}</b>
                   <span>状态</span>
                   <b className={selected.status === "idle" ? "pick-ok" : "pick-warn"}>
-                    {selected.status === "idle" ? "空闲" : `占用中 (${selected.holder ?? "—"})`}
+                    {stationStatus(selected)}
                   </b>
                   <span>互斥资源</span>
                   <b>机器人 · 场景 · 全景 · B 节点</b>

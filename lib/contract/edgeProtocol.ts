@@ -1,10 +1,20 @@
 /**
- * A↔B 接口协议 v1.2（edge-executor）扁平消息定义与二进制视频帧解包。
- * 遵循 mvp_python_react.md §2 协议透传原则：浏览器 ↔ A 直接复用 A ↔ B v1.2 格式。
+ * A↔B 接口协议 v1.5（edge-executor）扁平消息定义与二进制视频帧解包。
+ * 遵循契约 docs/A_B_PROTOCOL_v1.5.md：浏览器 ↔ A 直接透传 A ↔ B JSON。
  */
 
 export type EdgeMode = "observe" | "auto" | "teleop";
 export type EdgeBackend = "sim" | "real";
+export type EdgeProfile = "safe" | "full";
+export type EdgeUpperBodyPose = "relaxed" | "default";
+export type EdgePhase =
+  | "starting"
+  | "ramp_start"
+  | "wait_confirm"
+  | "confirm_sent"
+  | "ready_gate"
+  | "rl"
+  | "stopped";
 
 // ---------- 浏览器 → A → B (Control WS JSON) ----------
 export type EdgeConnectMsg = {
@@ -15,6 +25,10 @@ export type EdgeConnectMsg = {
   host?: string;
   reset_sim?: boolean;
   record?: boolean;
+  /** v1.5: 安全档位（real 强制 safe） */
+  profile?: EdgeProfile;
+  /** v1.5: 上肢默认防甩臂姿态 */
+  upper_body_pose?: EdgeUpperBodyPose;
 };
 
 export type EdgeHeartbeatMsg = {
@@ -27,7 +41,8 @@ export type EdgeHeartbeatMsg = {
 export type EdgeTeleopMsg = {
   type: "teleop";
   session_id: string;
-  mode: 0 | 1 | 2;
+  /** v1.5: SONIC LocomotionModeId (0..26); safe 档白名单 0,1,2,4 */
+  mode: number;
   movement: [number, number, number];
   facing: [number, number, number];
   speed: number;
@@ -66,6 +81,18 @@ export type EdgeArmTeleopMsg = {
   reset?: boolean;
 };
 
+/** v1.4: real 人工确认进入 RL（仅 phase=wait_confirm） */
+export type EdgeRampConfirmMsg = {
+  type: "ramp_confirm";
+  session_id: string;
+};
+
+/** v1.4: real 人工复位桥急停锁存 */
+export type EdgeResetEstopMsg = {
+  type: "reset_estop";
+  session_id: string;
+};
+
 export type EdgeStopMsg = {
   type: "stop";
   session_id: string;
@@ -81,6 +108,14 @@ export type EdgeStatusReqMsg = {
   type: "status";
 };
 
+/** v2.0: 会话内热切换（SONIC 手柄遥操 ↔ VLA 自主抓取） */
+export type EdgeSwitchControlMsg = {
+  type: "switch_control";
+  session_id: string;
+  target: "teleop" | "vla";
+  prompt?: string;
+};
+
 export type EdgeClientMsg =
   | EdgeConnectMsg
   | EdgeHeartbeatMsg
@@ -89,6 +124,9 @@ export type EdgeClientMsg =
   | EdgeResetMsg
   | EdgeHarnessMsg
   | EdgeArmTeleopMsg
+  | EdgeRampConfirmMsg
+  | EdgeResetEstopMsg
+  | EdgeSwitchControlMsg
   | EdgeStopMsg
   | EdgeEstopMsg
   | EdgeStatusReqMsg;
@@ -100,6 +138,7 @@ export type EdgeHeartbeatAckMsg = {
   seq: number;
   a_ts: number;
   b_ts: number;
+  a_b_rtt_ms?: number;
 };
 
 export type EdgeRobotStateMsg = {
@@ -120,6 +159,15 @@ export type EdgeRobotStateMsg = {
     omega: [number, number, number];
     ts: number;
   };
+  /** v1.4: 门禁与跟踪安全指标 */
+  tele?: {
+    track_err: number;
+    track_j: number;
+    rej: number;
+    age_ms: number;
+  };
+  /** v1.4: 当前控制阶段 */
+  phase?: EdgePhase | string | null;
 };
 
 export type EdgeEventType =
@@ -127,16 +175,35 @@ export type EdgeEventType =
   | "session_started"
   | "policy_live"
   | "sim_reset_done"
+  | "sim_stack_stopped"
   | "harness_state"
   | "harness_sim_only"
   | "harness_failed"
   | "motion_started"
   | "motion_done"
   | "motion_rejected"
+  | "arm_teleop_started"
+  | "arm_teleop_rejected"
+  | "arm_teleop_sim_only"
+  | "teleop_mode_rejected"
+  | "ramp_start"
+  | "wait_confirm"
+  | "ramp_confirmed"
+  | "ramp_confirm_rejected"
+  | "ready_gate"
+  | "need_estop_reset"
+  | "estop_reset_done"
+  | "real_not_enabled"
+  | "bridge_unreachable"
+  | "control_switched"
+  | "control_switch_rejected"
+  | "vla_timeout"
+  | "vla_exit"
   | "safety_trip"
   | "session_stopped"
   | "client_exit"
   | "busy"
+  | "video_busy"
   | "session_exists"
   | "bad_mode"
   | "bad_backend"
@@ -159,10 +226,14 @@ export type EdgeStatusMsg = {
     backend: EdgeBackend;
     live: boolean;
     motion_active: boolean;
+    phase?: EdgePhase | string | null;
   } | null;
   latched: boolean;
   bridge_host: string;
   harness_enabled?: boolean | null;
+  arm_teleop_supported?: boolean;
+  profile?: EdgeProfile;
+  supported_modes?: number[];
   available_clips: string[];
 };
 
@@ -174,11 +245,21 @@ export type EdgeLegacyVideoMsg = {
   data?: string;
 };
 
+export type EdgeLogMsg = {
+  type: "log";
+  session_id?: string | null;
+  job_id?: string | null;
+  stream: "stdout" | "stderr" | string;
+  ts: number;
+  line: string;
+};
+
 export type EdgeServerMsg =
   | EdgeHeartbeatAckMsg
   | EdgeRobotStateMsg
   | EdgeEventMsg
   | EdgeStatusMsg
+  | EdgeLogMsg
   | EdgeLegacyVideoMsg;
 
 // ---------- REST /api/lease ----------

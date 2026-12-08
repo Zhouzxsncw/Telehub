@@ -1,0 +1,12 @@
+# TeleHub v2.1 用户策略包 manifest.yaml 模板
+name: my-cup-grasp-vla
+version: v1.0.0
+robot_model: g1_dex3
+policy_mode: vla_with_sonic  # vla_with_sonic | custom_wbc | vla_with_custom_wbc
+image_id: tongrobot/base:py310-torch2.4-cu121
+entrypoint: main:ExampleMyVLAPolicy
+config:
+  weights_path: ./weights/model.safetensors
+  action_chunk_size: 40      # 与 GR00T / SONIC 实测默认 40 步 Action Chunk 对齐（也兼容单步 1）
+  control_hz: 30             # 平台播放频率（与 DualModelRtcEngine action_publish_rate 对齐）
+  prompt: pick up the box on the table

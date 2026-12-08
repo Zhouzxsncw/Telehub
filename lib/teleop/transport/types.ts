@@ -24,6 +24,8 @@ export interface Transport {
   resetSim?(): void;
   setHarness?(enabled: boolean): void;
   sendArmTeleop?(arm: { elbow_ud: number; elbow_lr: number; reset?: boolean }): void;
+  switchControl?(target: "teleop" | "vla", prompt?: string): void;
+  rampConfirm?(): void;
   gracefulStop?(): void;
   requestFsm(target: LocoFsm): Promise<FsmAckMsg["payload"]>;
   requestControl(): void;

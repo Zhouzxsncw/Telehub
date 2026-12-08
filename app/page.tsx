@@ -3,5 +3,5 @@ import { getSession } from "@/lib/session";
 
 export default async function Home() {
   const session = await getSession();
-  redirect(session ? "/m/teleop" : "/login");
+  redirect(session ? "/m/workspace" : "/login");
 }

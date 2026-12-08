@@ -3,9 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import { getWsBase } from "@/lib/api/client";
 import { playJpegWs } from "@/lib/media/jpegWs";
-import { playWhep } from "@/lib/media/whep";
+import StationPanorama from "./StationPanorama";
+
 import { teleop, useTeleop } from "@/lib/teleop/store";
 import Hud from "./Hud";
+
+function onPanoramaStatus(status: "connecting" | "live" | "error", error?: string) {
+  teleop.setMedia("panorama", { status, error });
+}
+
 
 function resolveWsUrl(rawUrl: string): string {
   if (/^wss?:\/\//i.test(rawUrl)) return rawUrl;
@@ -20,24 +26,24 @@ function resolveWsUrl(rawUrl: string): string {
  * - 点击小窗可互换主副画面，双击全屏
  */
 export default function MediaView({
+  stationId,
   sessionId,
   wsVideoUrl,
   panoramicWhepUrl,
 }: {
+  stationId: string;
   sessionId: string;
   wsVideoUrl?: string;
   panoramicWhepUrl?: string | null;
 }) {
   const store = useTeleop();
   const egoCanvasRef = useRef<HTMLCanvasElement>(null);
-  const panoVideoRef = useRef<HTMLVideoElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [swapped, setSwapped] = useState(false);
   const [egoFps, setEgoFps] = useState<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
     const closers: (() => void)[] = [];
 
     // 1) 第一人称相机：Binary JPEG /ws/video?cam=camera_4
@@ -57,25 +63,10 @@ export default function MediaView({
       closers.push(h.close);
     }
 
-    // 2) 全景摄像头：MediaMTX WebRTC WHEP（若未配置 URL 则自动用模拟流）
-    if (panoVideoRef.current) {
-      void playWhep({
-        url: panoramicWhepUrl ?? null,
-        label: "房间全景 · MediaMTX WHEP (S→A)",
-        video: panoVideoRef.current,
-        onStatus: (status, error) => teleop.setMedia("panorama", { status, error }),
-        onLatency: (latencyMs) => teleop.setMedia("panorama", { latencyMs }),
-      }).then((h) => {
-        if (cancelled) h.close();
-        else closers.push(h.close);
-      });
-    }
-
     return () => {
-      cancelled = true;
       closers.forEach((fn) => fn());
     };
-  }, [sessionId, wsVideoUrl, panoramicWhepUrl, reloadKey]);
+  }, [sessionId, wsVideoUrl, reloadKey]);
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) stageRef.current?.requestFullscreen?.();
@@ -91,12 +82,8 @@ export default function MediaView({
         className={`media-slot ${swapped ? "pip" : "main"}`}
         onClick={swapped ? () => setSwapped(false) : undefined}
       >
-        <video ref={panoVideoRef} className="media-video" autoPlay muted playsInline />
-        <div className="cam-label">
-          <span className="dot" />
-          房间全景 · WebRTC WHEP (S→A)
-          {store.media.panorama.latencyMs != null && ` · ${store.media.panorama.latencyMs}ms`}
-        </div>
+        <StationPanorama key={reloadKey} stationId={stationId} whepUrl={panoramicWhepUrl}
+          onStatus={onPanoramaStatus} />
         {swapped && <span className="pip-hint">点击互换</span>}
       </div>
 
@@ -115,7 +102,7 @@ export default function MediaView({
 
       <Hud
         videoLatencyMs={store.media.panorama.latencyMs}
-        backendLabel="Real G1 · WHEP + /ws/video"
+        backendLabel="Real G1 · L515 + /ws/video"
       />
 
       {hasError && (

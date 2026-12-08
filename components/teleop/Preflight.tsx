@@ -77,7 +77,7 @@ export default function Preflight({
           <div className={`pf-item${rttOk ? " ok" : ""}`}>
             <span>{rttOk ? "✓" : "○"}</span>
             <div>
-              <b>浏览器 ↔ A 链路</b>
+              <b>控制通道心跳往返</b>
               <p>RTT {rtt != null ? `${rtt} ms` : "已连接"}（要求 &lt; 150 ms）</p>
             </div>
           </div>

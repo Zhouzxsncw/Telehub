@@ -99,21 +99,38 @@ export function startCmdLoop(transport: Transport, reader: IntentReader): () => 
     for (const ev of rawIntent.events) {
       if (ev === "estop") {
         void triggerEstop(rawIntent.source === "gamepad" ? "gamepad" : "keyboard");
+      } else if (ev === "softPause") {
+        if (s.motion.active) {
+          transport.sendMotion("cancel", s.motion.clipId ?? "kit_wave_gentle", { blend_sec: 0.5 });
+        }
+        sendZeroBurst(1);
+        teleop.log("info", "browser", "触发软暂停（B / Backspace → 回 IDLE 稳站）");
+      } else if (ev === "rampConfirm") {
+        if (s.waitConfirm && transport.rampConfirm) {
+          transport.rampConfirm();
+          teleop.log("info", "browser", "已通过 Start / Enter 确认进入 RL（ramp_confirm）");
+        }
       } else if (ev === "stop") {
-        teleop.log("info", "browser", "触发正常结束（Start → stop，平滑站稳退出）");
+        teleop.log("info", "browser", "触发正常结束（stop，平滑站稳退出）");
         transport.gracefulStop?.();
       } else if (ev === "motionWave") {
         if (!s.policyLive) {
           teleop.log("warn", "browser", "策略尚未就绪（policy_live），暂不可触发挥手");
         } else if (s.motion.active) {
-          transport.sendMotion("cancel", s.motion.clipId ?? "wave", { blend_sec: 0.5 });
+          transport.sendMotion("cancel", s.motion.clipId ?? "kit_wave_gentle", { blend_sec: 0.5 });
         } else {
           const vel = s.state?.loco.appliedVel ?? [0, 0, 0];
           const moving = Math.hypot(vel[0], vel[1], vel[2]) > 0.05 || rawIntent.speed > 0.05;
           if (moving) {
-            teleop.log("warn", "browser", "请先停稳站立后再按 B / Space 触发上肢挥手");
+            teleop.log("warn", "browser", "请先停稳站立后再按 RT + A 触发上肢挥手");
           } else {
-            transport.sendMotion("play", "wave", { speed_scale: 1.0, blend_sec: 0.5 });
+            const clipId =
+              transport.backend === "wasm"
+                ? "wave"
+                : s.motion.availableClips.includes("kit_wave_gentle")
+                  ? "kit_wave_gentle"
+                  : (s.motion.availableClips[0] ?? "kit_wave_gentle");
+            transport.sendMotion("play", clipId, { speed_scale: 1.0, blend_sec: 0.5 });
           }
         }
       } else if (ev === "fsmDamp" || ev === "fsmStand" || ev === "fsmWalk") {
@@ -168,7 +185,7 @@ export function startCmdLoop(transport: Transport, reader: IntentReader): () => 
           movement: rawIntent.movement,
           facing: rawIntent.facing,
           speed: rawIntent.speed,
-          height: -1,
+          height: rawIntent.height ?? -1,
           speedLevel: rawIntent.speedLevel,
           loco: rawIntent.loco,
           arm: canArm ? rawIntent.arm : { upDown: 0, leftRight: 0 },

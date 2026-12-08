@@ -1,12 +1,9 @@
-import { FEATURES } from "./features";
-
 export type ModuleId =
-  | "teleop"
-  | "collect"
-  | "eval"
+  | "sandbox"
+  | "workspace"
   | "assets"
-  | "tasks"
-  | "devices"
+  | "stations"
+  | "guide"
   | "settings";
 
 export type PlatformModule = {
@@ -16,23 +13,24 @@ export type PlatformModule = {
 };
 
 export const MODULES: PlatformModule[] = [
-  { id: "teleop", label: "遥操", href: "/m/teleop" },
-  ...(FEATURES.dataPages
-    ? [
-        { id: "collect" as const, label: "数采", href: "/m/collect" },
-        { id: "eval" as const, label: "评测", href: "/m/eval" },
-      ]
-    : []),
-  { id: "assets", label: "资产", href: "/m/assets" },
-  { id: "tasks", label: "任务", href: "/m/tasks" },
-  { id: "devices", label: "工位", href: "/m/devices" },
+  { id: "sandbox", label: "本地沙盒", href: "/m/sandbox" },
+  { id: "workspace", label: "云端实验室", href: "/m/workspace" },
+  { id: "assets", label: "资产与策略", href: "/m/assets" },
+  { id: "stations", label: "工位调度", href: "/m/stations" },
 ];
 
 export const SYSTEM_MODULES: PlatformModule[] = [
+  { id: "guide", label: "使用指南", href: "/m/guide" },
   { id: "settings", label: "设置", href: "/m/settings" },
 ];
 
 export function moduleForPath(pathname: string): PlatformModule | undefined {
+  if (pathname === "/m/teleop" || pathname.startsWith("/m/teleop/")) {
+    return MODULES.find((m) => m.id === "workspace");
+  }
+  if (pathname === "/m/devices" || pathname.startsWith("/m/devices/")) {
+    return MODULES.find((m) => m.id === "stations");
+  }
   return [...MODULES, ...SYSTEM_MODULES]
     .filter((m) => pathname === m.href || pathname.startsWith(m.href + "/"))
     .sort((a, b) => b.href.length - a.href.length)[0];

@@ -19,7 +19,6 @@ export default function LinkBar() {
   const backend = store.hello?.backend ?? (store.route === "practice" ? "wasm" : store.route);
 
   const baRtt = store.links.browser_a.rttMs;
-  const abRtt = store.state?.links.a_b?.rttMs;
   const bcRtt = store.state?.links.b_c?.rttMs;
   const fsm = store.state?.loco.fsm ?? "—";
 
@@ -55,23 +54,17 @@ export default function LinkBar() {
         {padConnected ? "手柄" : "键盘"}
       </span>
       <span className="link-seg ok">─</span>
-      <span className="link-node">浏览器</span>
-
+      <span className="link-node">浏览器 ─ A ─ B</span>
       <span
         className={`link-seg ${healthClass(store.links.browser_a.health, 150, baRtt)}`}
-        title="浏览器 ↔ A（WSS）：检测方 A/B，建议超时 200ms 无 cmd → 零速"
+        title="浏览器发送心跳，经 A 转发至 B，再由原路返回的往返时间，含处理和排队"
       >
-        ── {baRtt != null ? `${baRtt}ms` : "—"} ──
+        心跳 RTT {baRtt != null ? `${baRtt} ms` : "—"}
       </span>
-      <span className="link-node">A</span>
 
-      <span
-        className={`link-seg ${healthClass(store.links.a_b)}`}
-        title="A ↔ B（集群内有线）：检测方 B，建议超时 300ms → 安全停"
-      >
-        ── {abRtt != null ? `${abRtt.toFixed(1)}ms` : "—"} ──
+      <span className="link-seg" title="A 转发心跳到收到 B 对应回包的往返时间">
+        A ↔ B {store.edgeRttMs != null ? `${store.edgeRttMs.toFixed(1)} ms` : "—"}
       </span>
-      <span className="link-node">B</span>
 
       {backend === "real" && (
         <>

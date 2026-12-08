@@ -1,3 +1,4 @@
+import { appendAuthTokenToWsUrl } from "@/lib/api/client";
 import { parseBinaryVideoFrame } from "@/lib/contract/edgeProtocol";
 import { teleop } from "@/lib/teleop/store";
 
@@ -14,6 +15,7 @@ export type JpegWsHandle = {
 export function playJpegWs(opts: {
   url: string;
   canvas: HTMLCanvasElement;
+  legacyFallback?: boolean;
   onStatus: (status: "connecting" | "live" | "error", error?: string) => void;
   onStats?: (stats: { fps: number; ts: number }) => void;
 }): JpegWsHandle {
@@ -22,6 +24,7 @@ export function playJpegWs(opts: {
 
   let closed = false;
   let decoding = false;
+  let live = false;
   let pending: { blob: Blob; ts: number } | null = null;
   let frames = 0;
   let fpsStart = performance.now();
@@ -47,9 +50,12 @@ export function playJpegWs(opts: {
           fps = Math.round((frames * 1000) / (now - fpsStart));
           frames = 0;
           fpsStart = now;
+          onStats?.({ fps, ts: item.ts });
         }
-        onStatus("live");
-        onStats?.({ fps, ts: item.ts });
+        if (!live) {
+          live = true;
+          onStatus("live");
+        }
       } else {
         bitmap.close();
       }
@@ -62,7 +68,7 @@ export function playJpegWs(opts: {
   };
 
   onStatus("connecting");
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(appendAuthTokenToWsUrl(url));
   ws.binaryType = "arraybuffer";
 
   ws.onmessage = (ev) => {
@@ -84,7 +90,7 @@ export function playJpegWs(opts: {
     if (!closed) onStatus("error", "VIDEO_WS_CLOSED");
   };
 
-  const unsubFallback = teleop.onFallbackVideo(({ ts, jpegB64 }) => {
+  const unsubFallback = opts.legacyFallback === false ? undefined : teleop.onFallbackVideo(({ ts, jpegB64 }) => {
     if (closed) return;
     try {
       const bin = atob(jpegB64);
@@ -101,7 +107,7 @@ export function playJpegWs(opts: {
     close: () => {
       closed = true;
       pending = null;
-      unsubFallback();
+      unsubFallback?.();
       ws.onclose = null;
       ws.onerror = null;
       ws.close();

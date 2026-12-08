@@ -5,10 +5,12 @@ export type Session = {
   name: string;
   initials: string;
   role: Role;
+  token?: string;
 };
 
 const SESSION_COOKIE = "telehub_session";
 const ROLE_COOKIE = "telehub_role";
+const TOKEN_COOKIE = "telehub_token";
 
 function initialsOf(name: string) {
   const trimmed = name.trim();
@@ -21,7 +23,9 @@ function initialsOf(name: string) {
 }
 
 function parseRole(raw: string | undefined): Role {
-  if (raw === "admin" || raw === "operator" || raw === "viewer") return raw;
+  if (raw === "admin" || raw === "developer" || raw === "operator" || raw === "viewer") {
+    return raw;
+  }
   return "operator";
 }
 
@@ -30,8 +34,10 @@ export async function getSession(): Promise<Session | null> {
   const name = store.get(SESSION_COOKIE)?.value;
   if (!name) return null;
   const role = parseRole(store.get(ROLE_COOKIE)?.value);
-  return { name, initials: initialsOf(name), role };
+  const token = store.get(TOKEN_COOKIE)?.value;
+  return { name, initials: initialsOf(name), role, token };
 }
 
 export const sessionCookie = SESSION_COOKIE;
 export const roleCookie = ROLE_COOKIE;
+export const tokenCookie = TOKEN_COOKIE;

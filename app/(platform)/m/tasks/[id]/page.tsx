@@ -193,7 +193,7 @@ export default async function RunDetailPage({
           <section className="panel">
             <div className="panel-head">操作</div>
             <div className="panel-body" style={{ display: "grid", gap: 8 }}>
-              <Link className="btn block" href="/m/teleop">
+              <Link className="btn block" href="/m/workspace">
                 在遥操中打开设备
               </Link>
               <Link className="btn block" href="/m/tasks/images">

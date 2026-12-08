@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""A 端（中心云）-> B（边缘）心跳发送器：HTTP POST /heartbeat。
+
+对应 PPT 的 A↔B 上行心跳。MVP 用 HTTP 短连接；后续可换 WebSocket/长连接。
+B 端由 cloud_watchdog_b.py 的 HTTP 接收端提供 /heartbeat、/estop、/estop/clear。
+"""
+import argparse
+import http.client
+import logging
+import socket
+import threading
+import time
+from urllib.parse import urlparse
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - [A-Heartbeat] - %(message)s")
+
+
+class AHeartbeatSender:
+    def __init__(self, url, interval_ms=50, timeout_ms=800, fail_log_threshold=3):
+        self.url = url
+        self.parsed = urlparse(url)
+        self.host = self.parsed.hostname or "127.0.0.1"
+        self.port = self.parsed.port or (443 if self.parsed.scheme == "https" else 80)
+        self.path = self.parsed.path or "/heartbeat"
+        if self.parsed.query:
+            self.path = f"{self.path}?{self.parsed.query}"
+
+        self.interval = interval_ms / 1000.0
+        self.timeout = timeout_ms / 1000.0
+        self.fail_log_threshold = max(1, int(fail_log_threshold))
+        self.is_alive = False
+        self.thread = None
+        self._reported_down = False
+        self._fail_streak = 0
+
+    def _post(self):
+        conn = None
+        try:
+            if self.parsed.scheme == "https":
+                conn = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout)
+            else:
+                conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+            conn.connect()
+            if conn.sock is not None:
+                try:
+                    conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+            conn.request(
+                "POST",
+                self.path,
+                body=b"{}",
+                headers={"Content-Type": "application/json", "Connection": "close"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            if resp.status >= 400:
+                raise RuntimeError(f"HTTP {resp.status}")
+
+            self._fail_streak = 0
+            if self._reported_down or self._reported_down is None:
+                logging.info(f"A->B 心跳恢复正常: {self.url}")
+                self._reported_down = False
+        except Exception as e:
+            self._fail_streak += 1
+            if not self._reported_down and self._fail_streak >= self.fail_log_threshold:
+                logging.warning(
+                    f"A->B 心跳连续 {self._fail_streak} 次发送失败（B 可能不可达）: {e}"
+                )
+                self._reported_down = True
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def _loop(self):
+        self._reported_down = None
+        while self.is_alive:
+            t0 = time.monotonic()
+            self._post()
+            spent = time.monotonic() - t0
+            wait = self.interval - spent
+            if wait > 0:
+                time.sleep(wait)
+
+    def start(self):
+        if self.thread is not None:
+            return
+        self.is_alive = True
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+        logging.info(
+            f"A 端心跳已启动 -> {self.url} 每 {self.interval*1000:.0f}ms (timeout={self.timeout*1000:.0f}ms)"
+        )
+
+    def stop(self):
+        self.is_alive = False
+        if self.thread is not None:
+            self.thread.join(timeout=1.0)
+            self.thread = None
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url", default="http://10.151.46.187:5561/heartbeat")
+    ap.add_argument("--interval-ms", type=int, default=50)
+    ap.add_argument("--timeout-ms", type=int, default=800)
+    ap.add_argument("--fail-log-threshold", type=int, default=3)
+    args = ap.parse_args()
+
+    sender = AHeartbeatSender(
+        args.url,
+        interval_ms=args.interval_ms,
+        timeout_ms=args.timeout_ms,
+        fail_log_threshold=args.fail_log_threshold,
+    )
+    sender.start()
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sender.stop()

@@ -1,0 +1,369 @@
+.wasm-sim {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: #142436;
+}
+
+.wasm-sim-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.wasm-sim-title h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.wasm-sim-title h2 span {
+  font-size: 0.78em;
+  font-weight: 500;
+  margin-left: 6px;
+  color: #465b6f;
+}
+
+.wasm-sim-title p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #4f6478;
+}
+
+.wasm-sim-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  min-height: 540px;
+  height: calc(100svh - 210px);
+  border: 1px solid #cbd5e0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #e6ebf0;
+}
+
+.wasm-sim-viewport {
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  background: #e6ebf0;
+  outline: none;
+}
+
+.wasm-sim-canvas-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.wasm-sim-canvas-host canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.wasm-sim-arm-help {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  padding: 8px 10px;
+  color: #33495e;
+  background: #f8fbfcee;
+  border: 1px solid #d0d9e3;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  pointer-events: none;
+}
+
+.wasm-sim-arm-help p {
+  margin: 2px 0 0;
+}
+
+.wasm-sim-view-help {
+  position: absolute;
+  pointer-events: none;
+  border: 1px solid #d0d9e3;
+  background: #f8fbfcee;
+  color: #33495e;
+  bottom: 14px;
+  left: 14px;
+  font-size: 12px;
+  padding: 6px 9px;
+  border-radius: 6px;
+}
+
+.wasm-sim-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  background: rgba(230, 235, 240, 0.85);
+}
+
+.wasm-sim-overlay span {
+  color: #475d73;
+  font-size: 13px;
+}
+
+.wasm-sim-panel {
+  min-width: 0;
+  padding: 18px 16px;
+  background: #142538;
+  color: #f0f6fb;
+  overflow-y: auto;
+}
+
+.wasm-sim-selection {
+  display: grid;
+  gap: 7px;
+  margin-top: 14px;
+}
+
+.wasm-sim-selection label {
+  font-size: 12px;
+  color: #c5d2df;
+}
+
+.wasm-sim-selection select {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid #526980;
+  border-radius: 6px;
+  background: #263b51;
+  color: #edf6fe;
+  font-size: 12px;
+}
+
+.wasm-sim-selection .wasm-sim-hint {
+  margin-top: 0;
+  overflow-wrap: anywhere;
+}
+
+.wasm-sim-inline-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.wasm-sim-mini-btn {
+  flex: 1;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid #526980;
+  border-radius: 5px;
+  background: #1e3348;
+  color: #dbeafe;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.wasm-sim-mini-btn:hover:not(:disabled) {
+  background: #2c4762;
+}
+
+.wasm-sim-mini-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.wasm-sim-mini-btn.danger {
+  border-color: #994545;
+  color: #fecaca;
+}
+
+.wasm-sim-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: #c5d2df;
+  cursor: pointer;
+  margin-top: 2px;
+}
+
+.wasm-sim-checkbox input {
+  accent-color: #92e1d2;
+}
+
+.wasm-sim-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wasm-sim-panel h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 680;
+}
+
+.wasm-sim-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: #263a50;
+  color: #c3d1df;
+  font-size: 11px;
+}
+
+.wasm-sim-state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.wasm-sim-state[data-running="true"] {
+  background: #233f45;
+  color: #94ead9;
+}
+
+.wasm-sim-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.wasm-sim-controls button {
+  border: 1px solid #526980;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #edf6fe;
+  background: #263b51;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.wasm-sim-controls button:hover:not(:disabled) {
+  background: #334e67;
+}
+
+.wasm-sim-controls button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.wasm-sim-controls .wasm-sim-primary {
+  background: #92e1d2;
+  border-color: #92e1d2;
+  color: #122f38;
+  font-weight: 680;
+}
+
+.wasm-sim-controls .wasm-sim-primary:hover:not(:disabled) {
+  background: #b2f0e6;
+}
+
+.wasm-sim-controls .wasm-sim-harness {
+  grid-column: 1 / -1;
+}
+
+.wasm-sim-turn-controls {
+  margin-top: 8px;
+}
+
+.wasm-sim-turn-controls button {
+  touch-action: none;
+  user-select: none;
+}
+
+.wasm-sim-turn-controls button[data-active="true"] {
+  background: #92e1d2;
+  border-color: #92e1d2;
+  color: #122f38;
+}
+
+.wasm-sim-hint,
+.wasm-sim-runtime {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #b3c3d3;
+}
+
+.wasm-sim-hint {
+  margin-top: 9px;
+}
+
+.wasm-sim-hint[role="alert"] {
+  color: #f8b4b4;
+}
+
+.wasm-sim-telemetry-title {
+  margin: 18px 0 6px !important;
+  padding-top: 14px;
+  border-top: 1px solid #3c5066;
+}
+
+.wasm-sim-telemetry {
+  margin: 0;
+}
+
+.wasm-sim-telemetry div {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid #33485d;
+}
+
+.wasm-sim-telemetry dt {
+  font-size: 12px;
+  color: #c5d2df;
+}
+
+.wasm-sim-telemetry dd {
+  margin: 0;
+  font: 14px ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wasm-sim-telemetry dd small {
+  font-size: 11px;
+  color: #b1c2d2;
+}
+
+.wasm-sim-telemetry .wasm-sim-harness-status {
+  color: #f4be83;
+  font: 12px system-ui, sans-serif;
+}
+
+.wasm-sim-telemetry .wasm-sim-harness-status[data-attached="true"] {
+  color: #94ead9;
+}
+
+.wasm-sim-runtime {
+  margin-top: 12px;
+}
+
+@media (max-width: 860px) {
+  .wasm-sim-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .wasm-sim-viewport {
+    height: min(60svh, 540px);
+    min-height: 340px;
+  }
+}

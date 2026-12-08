@@ -56,6 +56,32 @@ export default function TelemetryPanel() {
             </b>
             <span>指令频率</span>
             <b className="mono accent">{store.cmd.hz} Hz</b>
+            {(s.phase || store.phase) && (
+              <>
+                <span>控制阶段</span>
+                <b className="mono">{s.phase ?? store.phase}</b>
+              </>
+            )}
+            {s.tele &&
+              (typeof s.tele.track_err === "number" ||
+                typeof s.tele.rej === "number" ||
+                typeof s.tele.age_ms === "number") && (
+                <>
+                  <span>跟踪误差 / 拒单</span>
+                  <b
+                    className={`mono${
+                      (typeof s.tele.track_err === "number" && s.tele.track_err > 0.25) ||
+                      (typeof s.tele.rej === "number" && s.tele.rej > 0)
+                        ? " pick-warn"
+                        : " pick-ok"
+                    }`}
+                  >
+                    {typeof s.tele.track_err === "number" ? `${s.tele.track_err.toFixed(3)} rad` : "—"}
+                    {" · "}rej={typeof s.tele.rej === "number" ? s.tele.rej : "—"}
+                    {typeof s.tele.age_ms === "number" ? ` · ${s.tele.age_ms}ms` : ""}
+                  </b>
+                </>
+              )}
           </div>
         )}
       </div>

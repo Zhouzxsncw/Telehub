@@ -1,10 +1,12 @@
-import { getWsBase } from "@/lib/api/client";
+import { appendAuthTokenToWsUrl, getWsBase } from "@/lib/api/client";
 import type {
   EdgeBackend,
   EdgeClientMsg,
   EdgeMode,
+  EdgeProfile,
   EdgeRobotStateMsg,
   EdgeServerMsg,
+  EdgeUpperBodyPose,
 } from "@/lib/contract/edgeProtocol";
 import {
   CONTRACT_VERSION,
@@ -41,9 +43,10 @@ function quatToRpy(q: [number, number, number, number]): [number, number, number
 }
 
 function resolveWsUrl(rawUrl: string): string {
-  if (/^wss?:\/\//i.test(rawUrl)) return rawUrl;
-  const base = getWsBase();
-  return `${base}${rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`}`;
+  const abs = /^wss?:\/\//i.test(rawUrl)
+    ? rawUrl
+    : `${getWsBase()}${rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`}`;
+  return appendAuthTokenToWsUrl(abs);
 }
 
 /**
@@ -59,6 +62,8 @@ export class RemoteTransport implements Transport {
   private readonly resetSimOnConnect: boolean;
   private readonly record: boolean;
   private readonly host?: string;
+  private readonly profile: EdgeProfile;
+  private readonly upperBodyPose: EdgeUpperBodyPose;
   private readonly listeners = new Set<(m: ServerMsg) => void>();
   private readonly linkListeners = new Set<(h: LinkHealth, rttMs?: number | null) => void>();
 
@@ -66,9 +71,11 @@ export class RemoteTransport implements Transport {
   private seqOut = 0;
   private hbSeq = 0;
   private closed = false;
+  private hbWorker: Worker | null = null;
   private hbTimer: ReturnType<typeof setInterval> | null = null;
   private lastHbAckAt = 0;
   private lastCmdVel: [number, number, number] = [0, 0, 0];
+  private estopResetWaiters: ((ok: boolean) => void)[] = [];
 
   constructor(
     sessionId: string,
@@ -79,6 +86,8 @@ export class RemoteTransport implements Transport {
       resetSim?: boolean;
       record?: boolean;
       host?: string;
+      profile?: EdgeProfile;
+      upperBodyPose?: EdgeUpperBodyPose;
     } = {},
   ) {
     this.sessionId = sessionId;
@@ -87,6 +96,9 @@ export class RemoteTransport implements Transport {
     this.resetSimOnConnect = opts.resetSim ?? true;
     this.record = opts.record ?? false;
     this.host = opts.host;
+    // v1.5 安全红线：真机强制锁定 safe 档
+    this.profile = backend === "real" ? "safe" : (opts.profile ?? "safe");
+    this.upperBodyPose = opts.upperBodyPose ?? "relaxed";
     this.wsUrl = opts.wsControlUrl
       ? resolveWsUrl(opts.wsControlUrl)
       : `${getWsBase()}/ws/control?session_id=${encodeURIComponent(sessionId)}`;
@@ -114,16 +126,21 @@ export class RemoteTransport implements Transport {
       }
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
-      let resolved = false;
+      let settled = false;
+      const fail = (message: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        reject(new Error(message));
+        this.close();
+      };
+      const timeout = setTimeout(() => fail("等待 B 确认会话超时"), 30000);
 
       ws.onopen = () => {
         this.lastHbAckAt = Date.now();
         this.emitLink("ok");
 
-        // 1) 心跳铁律（§6.1）：ws.onopen 后立即以 5 Hz 发送 heartbeat，绝不等 policy_live
-        this.startHeartbeat();
-
-        // 2) 发送 v1.2 connect 指令
+        // 1) 先发送 v1.5 connect 指令（对齐 b_client.js 顺序，再启 5 Hz 心跳）
         this.sendFlat({
           type: "connect",
           session_id: this.sessionId,
@@ -132,18 +149,26 @@ export class RemoteTransport implements Transport {
           host: this.backend === "real" ? this.host : undefined,
           reset_sim: this.backend === "sim" ? this.resetSimOnConnect : undefined,
           record: this.record,
+          profile: this.profile,
+          upper_body_pose: this.upperBodyPose,
         });
 
-        // 3) 查询 B 状态（获取 available_clips）
-        this.sendFlat({ type: "status" });
+        // 2) 立即在 Web Worker 中以 5 Hz 发送 heartbeat，绝不等 policy_live
+        this.startHeartbeat();
 
-        resolved = true;
-        resolve({
+        // 3) 查询 B 状态（获取 available_clips / supported_modes / profile）
+        this.sendFlat({ type: "status" });
+      };
+
+      const confirm = () => {
+        settled = true;
+        clearTimeout(timeout);
+        const ack: HelloAckMsg["payload"] = {
           sessionId: this.sessionId,
           backend: this.backend,
           mode: this.mode,
           model: "unitree_g1_dex3",
-          availableClips: ["wave"],
+          availableClips: ["kit_wave_gentle", "kit_wave_high"],
           policyLive: this.mode === "observe",
           cameras: [
             {
@@ -175,7 +200,16 @@ export class RemoteTransport implements Transport {
           control: { holder: "operator", you: this.mode !== "observe" },
           estop: { state: "normal", hardwareHealthy: true },
           serverVersions: [2, 2],
+        };
+        this.emit({
+          v: CONTRACT_VERSION,
+          type: "hello_ack",
+          session_id: this.sessionId,
+          seq: 0,
+          ts: Date.now(),
+          payload: ack,
         });
+        resolve(ack);
       };
 
       ws.onmessage = (ev) => {
@@ -191,7 +225,18 @@ export class RemoteTransport implements Transport {
           return;
         }
 
+        if (!settled && raw.type === "event") {
+          if (raw.session_id === this.sessionId &&
+              ["session_started", "connected", "need_estop_reset", "policy_live"].includes(raw.event)) {
+            confirm();
+          } else if (["busy", "session_exists", "bad_mode", "bad_backend", "need_host", "bad_message",
+              "real_not_enabled", "session_stopped", "client_exit"].includes(raw.event)) {
+            fail(`B 未能启动会话 (${raw.event} · ${raw.data?.detail ?? raw.data?.reason ?? "请检查工位状态"})`);
+            return;
+          }
+        }
         if (raw.type === "heartbeat_ack") {
+          teleop.set({ edgeRttMs: raw.a_b_rtt_ms });
           this.lastHbAckAt = Date.now();
           const rtt = Math.max(0, Math.round((Date.now() / 1000 - raw.a_ts) * 1000));
           this.emitLink(rtt > 150 ? "degraded" : "ok", rtt);
@@ -214,6 +259,10 @@ export class RemoteTransport implements Transport {
             payload,
           });
         } else if (raw.type === "event") {
+          if (raw.event === "estop_reset_done") {
+            const waiters = this.estopResetWaiters.splice(0);
+            for (const w of waiters) w(true);
+          }
           this.emit({
             v: CONTRACT_VERSION,
             type: "event",
@@ -229,15 +278,30 @@ export class RemoteTransport implements Transport {
           });
         } else if (raw.type === "status") {
           teleop.set((prev) => ({
-            motion: raw.available_clips?.length
+            motion: Array.isArray(raw.available_clips)
               ? { ...prev.motion, availableClips: raw.available_clips }
               : prev.motion,
             policyLive: raw.session?.live ?? prev.policyLive,
+            phase: raw.session?.phase ?? prev.phase,
+            profile: raw.profile ?? prev.profile,
+            supportedModes: Array.isArray(raw.supported_modes)
+              ? raw.supported_modes
+              : prev.supportedModes,
+            armTeleopSupported: raw.arm_teleop_supported ?? prev.armTeleopSupported,
             harness:
               raw.harness_enabled !== undefined
                 ? { ...prev.harness, enabled: raw.harness_enabled }
                 : prev.harness,
           }));
+        } else if (raw.type === "log") {
+          teleop.pushContainerLog({
+            type: "log",
+            session_id: raw.session_id ?? this.sessionId,
+            job_id: raw.job_id ?? undefined,
+            stream: raw.stream || "stdout",
+            ts: raw.ts || Date.now() / 1000,
+            line: raw.line || "",
+          });
         } else if (raw.type === "video") {
           const b64 = raw.jpeg_b64 || raw.data || "";
           if (b64) {
@@ -255,8 +319,10 @@ export class RemoteTransport implements Transport {
 
       ws.onclose = (ev) => {
         this.stopHeartbeat();
+        if (!settled) fail(`控制通道在 B 确认前断开 (${ev.code})`);
         if (this.closed) return;
         teleop.requireReArm(true);
+        teleop.set({ edgeRttMs: undefined });
         this.emitLink("down", null);
         teleop.log(
           "warn",
@@ -266,9 +332,7 @@ export class RemoteTransport implements Transport {
       };
 
       ws.onerror = () => {
-        if (!resolved) {
-          reject(new Error(`无法连接控制通道 ${this.wsUrl}`));
-        }
+        fail("无法连接平台 A 的控制通道");
       };
     });
   }
@@ -281,7 +345,7 @@ export class RemoteTransport implements Transport {
     const speedMag = Math.hypot(vel[0], vel[1], wz * 0.4);
     const fsm: LocoFsm = speedMag > 0.03 ? "walk" : "stand";
     return {
-      lastCmdSeq: this.seqOut,
+      lastCmdSeq: 0, // B state frames do not acknowledge a command sequence.
       backend: this.backend,
       mode_machine: raw.mode_machine,
       clock: { b: Math.round(raw.ts * 1000), a: Date.now() },
@@ -307,11 +371,10 @@ export class RemoteTransport implements Transport {
         attitude: { roll: rpy[0], pitch: rpy[1], limit: 0.35 },
         watchdog: { a_b: "ok", b_c: this.backend === "real" ? "ok" : "unknown" },
       },
-      links: {
-        a_b: { rttMs: 1.0 },
-        b_c: this.backend === "real" ? { rttMs: 12.0, loss: 0 } : undefined,
-      },
+      links: {},
       robot: { battery: 0.85, tempMaxC: 48, hardwareEstop: false },
+      tele: raw.tele,
+      phase: raw.phase ?? null,
     };
   }
 
@@ -319,6 +382,7 @@ export class RemoteTransport implements Transport {
     this.stopHeartbeat();
     const sendOne = () => {
       if (Date.now() - this.lastHbAckAt > 1000) {
+        teleop.set({ edgeRttMs: undefined });
         this.emitLink("down", null);
       }
       this.sendFlat({
@@ -329,10 +393,36 @@ export class RemoteTransport implements Transport {
       });
     };
     sendOne();
+
+    // 心跳放 Web Worker：防止浏览器切后台节流页面 setInterval 导致 3s 看门狗误触发
+    try {
+      if (typeof Worker !== "undefined" && typeof Blob !== "undefined") {
+        const src = `let t=null;onmessage=e=>{const d=e.data||{};if(d.cmd==="start"){clearInterval(t);t=setInterval(()=>postMessage(1),d.ms||200);}else{clearInterval(t);t=null;}};`;
+        const blob = new Blob([src], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        const w = new Worker(url);
+        URL.revokeObjectURL(url);
+        w.onmessage = () => sendOne();
+        w.postMessage({ cmd: "start", ms: 200 });
+        this.hbWorker = w;
+        return;
+      }
+    } catch {
+      /* fallback to setInterval */
+    }
     this.hbTimer = setInterval(sendOne, 200); // 5 Hz
   }
 
   private stopHeartbeat() {
+    if (this.hbWorker) {
+      try {
+        this.hbWorker.postMessage({ cmd: "stop" });
+      } catch {
+        /* ignore */
+      }
+      this.hbWorker.terminate();
+      this.hbWorker = null;
+    }
     if (this.hbTimer) {
       clearInterval(this.hbTimer);
       this.hbTimer = null;
@@ -389,6 +479,19 @@ export class RemoteTransport implements Transport {
     });
   }
 
+  rampConfirm(): void {
+    this.sendFlat({ type: "ramp_confirm", session_id: this.sessionId });
+  }
+
+  switchControl(target: "teleop" | "vla", prompt = ""): void {
+    this.sendFlat({
+      type: "switch_control",
+      session_id: this.sessionId,
+      target,
+      prompt: target === "vla" ? prompt : undefined,
+    });
+  }
+
   gracefulStop(): void {
     this.sendFlat({ type: "stop", session_id: this.sessionId });
   }
@@ -420,8 +523,31 @@ export class RemoteTransport implements Transport {
   }
 
   async resetEstop(): Promise<EstopResetAckMsg["payload"]> {
-    // v1.2 §2: estop latched requires reconnecting with a new session_id
-    return { reqId: `r-${Date.now()}`, ok: false, code: "ESTOP_LATCHED" };
+    if (this.backend === "real") {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        // 连接已断开时允许用新 session_id 重新建连（若桥仍锁存，建连后会收到 need_estop_reset）
+        return { reqId: `r-${Date.now()}`, ok: true };
+      }
+      const sent = this.sendFlat({ type: "reset_estop", session_id: this.sessionId });
+      if (!sent) {
+        return { reqId: `r-${Date.now()}`, ok: false, code: "WS_CLOSED" };
+      }
+      const ok = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          const idx = this.estopResetWaiters.indexOf(done);
+          if (idx >= 0) this.estopResetWaiters.splice(idx, 1);
+          resolve(true); // 若无需桥级复位直接放行重连
+        }, 1200);
+        const done = (res: boolean) => {
+          clearTimeout(timer);
+          resolve(res);
+        };
+        this.estopResetWaiters.push(done);
+      });
+      return { reqId: `r-${Date.now()}`, ok };
+    }
+    // sim 下由 estop.ts 走新 session_id 重连解锁
+    return { reqId: `r-${Date.now()}`, ok: true };
   }
 
   onMessage(fn: (m: ServerMsg) => void): () => void {
@@ -442,7 +568,6 @@ export class RemoteTransport implements Transport {
     this.closed = true;
     this.stopHeartbeat();
     if (this.ws) {
-      this.ws.onclose = null;
       this.ws.close();
       this.ws = null;
     }

@@ -8,8 +8,10 @@ import type {
   SafetyMsg,
   ServerMsg,
   SessionState,
+  TeleopProfile,
   TeleopStatePayload,
 } from "@/lib/contract/types";
+import type { ValidationLogLine } from "@/lib/api/artifacts";
 import type { IntentReader, TeleopIntent } from "@/lib/input/intent";
 import type { Transport } from "./transport/types";
 
@@ -37,6 +39,16 @@ export type MotionState = {
   availableClips: string[];
 };
 
+export type VlaSessionState = {
+  attached: boolean;
+  policyId: number | null;
+  policyName: string | null;
+  ready: boolean;
+  active: boolean; // true=VLA 自主接管中, false=SONIC 手柄遥操
+  prompt: string;
+  lastError?: string;
+};
+
 export type TeleopStore = {
   route: "practice" | "sim" | "real" | null;
   session: {
@@ -48,6 +60,19 @@ export type TeleopStore = {
     queuePosition?: number;
   };
   policyLive: boolean;
+  /** v2.0: 会话内 VLA 热切换状态与实时容器日志 */
+  vla: VlaSessionState;
+  containerLogs: ValidationLogLine[];
+  /** v1.4/v1.5: 当前控制阶段（starting/ramp_start/wait_confirm/ready_gate/rl） */
+  phase: string | null;
+  /** v1.4: real 模式等待人工现场确认进入 RL */
+  waitConfirm: boolean;
+  /** v1.4: real 模式桥急停锁存，需人工触发 reset_estop */
+  needEstopReset: boolean;
+  /** v1.5: 当前生效安全档位与支持模式 */
+  profile: TeleopProfile;
+  supportedModes: number[];
+  armTeleopSupported: boolean;
   harness: {
     enabled: boolean | null; // true=挂住, false=已放绳, null=未知/真机
     pelvisZ: number | null;
@@ -59,6 +84,7 @@ export type TeleopStore = {
   control: { you: boolean; holder: string | null };
   intent: TeleopIntent | null;
   state: TeleopStatePayload | null;
+  edgeRttMs?: number;
   links: {
     browser_a: { rttMs: number | null; health: LinkHealth };
     a_b: LinkHealth;
@@ -99,6 +125,21 @@ function initialState(): TeleopStore {
     route: null,
     session: { id: null, state: "idle", since: 0 },
     policyLive: false,
+    vla: {
+      attached: false,
+      policyId: null,
+      policyName: null,
+      ready: false,
+      active: false,
+      prompt: "",
+    },
+    containerLogs: [],
+    phase: null,
+    waitConfirm: false,
+    needEstopReset: false,
+    profile: "safe",
+    supportedModes: [0, 1, 2, 4],
+    armTeleopSupported: false,
     harness: { enabled: null, pelvisZ: null, releasedAt: null },
     motion: {
       active: false,
@@ -159,6 +200,17 @@ export const teleop = {
     return () => {
       videoFrameListeners.delete(fn);
     };
+  },
+  pushContainerLog(line: ValidationLogLine) {
+    store = {
+      ...store,
+      containerLogs: [...store.containerLogs.slice(-299), line],
+    };
+    emit();
+  },
+  clearContainerLogs() {
+    store = { ...store, containerLogs: [] };
+    emit();
   },
   set(partial: Partial<TeleopStore> | ((prev: TeleopStore) => Partial<TeleopStore>)) {
     const patch = typeof partial === "function" ? partial(store) : partial;
@@ -328,6 +380,9 @@ export const teleop = {
         const { event, data } = msg.payload;
         switch (event) {
           case "connected":
+            if (store.hello?.mode === "observe") {
+              store = { ...store, session: { ...store.session, state: "ready", since: Date.now() } };
+            }
             teleop.log("info", "B", `observe 连接成功 (${String(data?.backend ?? "")})`);
             break;
           case "session_started":
@@ -347,6 +402,15 @@ export const teleop = {
             store = {
               ...store,
               policyLive: true,
+              phase: "rl",
+              waitConfirm: false,
+              needEstopReset: false,
+              vla: {
+                ...store.vla,
+                ready: Boolean(data?.vla_ready) || store.vla.attached,
+                active: data?.active_control === "vla",
+                lastError: undefined,
+              },
               session:
                 store.session.state === "starting" ||
                 store.session.state === "allocating" ||
@@ -354,7 +418,116 @@ export const teleop = {
                   ? { ...store.session, state: "ready", reason: "策略已就绪 (policy_live)", since: Date.now() }
                   : store.session,
             };
-            teleop.log("info", "B", "策略就绪（policy_live），下肢遥操与上肢挥手已生效");
+            teleop.log(
+              "info",
+              "B",
+              `策略就绪（policy_live），下肢遥操与上肢挥手已生效${store.vla.attached ? " · VLA 容器已预热待命" : ""}`,
+            );
+            break;
+          case "ramp_start":
+            store = {
+              ...store,
+              phase: "ramp_start",
+              waitConfirm: false,
+              session: {
+                ...store.session,
+                state: "starting",
+                reason: "真机平滑起身中 (ramp_start)",
+                since: Date.now(),
+              },
+            };
+            teleop.log("info", "B", "真机平滑起身中（ramp_start），请现场看护");
+            break;
+          case "wait_confirm":
+            store = {
+              ...store,
+              phase: "wait_confirm",
+              waitConfirm: true,
+              session: {
+                ...store.session,
+                state: "ready",
+                reason: "已站稳，等待现场人工确认进入 RL (wait_confirm)",
+                since: Date.now(),
+              },
+            };
+            teleop.log("warn", "B", "ramp 完成（wait_confirm）：请确认双脚落地、站姿稳、无异响后点击「确认进入 RL」");
+            break;
+          case "ramp_confirmed":
+            store = { ...store, phase: "confirm_sent", waitConfirm: false };
+            teleop.log("info", "B", "已发送人工确认（ramp_confirmed），等待门禁检查");
+            break;
+          case "ramp_confirm_rejected":
+            teleop.log("warn", "B", `确认进入 RL 被拒绝：${String(data?.reason ?? "")}`);
+            break;
+          case "ready_gate":
+            store = { ...store, phase: "ready_gate", waitConfirm: false };
+            teleop.log("info", "B", "准备门禁通过（ready_gate），RL 即将接管");
+            break;
+          case "need_estop_reset":
+            store = {
+              ...store,
+              needEstopReset: true,
+              estop: { state: "latched", hops: { a: true, b: true }, at: Date.now(), resetError: "桥急停锁存" },
+              session: {
+                ...store.session,
+                state: "ready",
+                reason: "桥急停锁存，请现场确认安全后点击「复位桥急停」",
+                since: Date.now(),
+              },
+            };
+            teleop.log("warn", "B", "检测到桥急停锁存（need_estop_reset），请人工确认后复位");
+            break;
+          case "estop_reset_done":
+            store = {
+              ...store,
+              needEstopReset: false,
+              estop: { state: "normal" },
+            };
+            teleop.log("info", "B", "桥急停已复位（estop_reset_done）");
+            break;
+          case "sim_stack_stopped":
+            teleop.log("info", "B", "真机建连已自动停止 B 端本地仿真栈（sim_stack_stopped）");
+            break;
+          case "real_not_enabled":
+            store = {
+              ...store,
+              session: { ...store.session, state: "failed", reason: "B 端未启用真机配置 (real_not_enabled)", since: Date.now() },
+            };
+            teleop.log("error", "B", "B 端未启用真机配置（real_not_enabled）");
+            break;
+          case "bridge_unreachable": {
+            const detail = String(data?.detail ?? "B 端仿真栈 / Bridge (tcp://127.0.0.1:5555) 未启动或不可达");
+            store = {
+              ...store,
+              policyLive: false,
+              session: {
+                ...store.session,
+                state: "failed",
+                reason: `B 端仿真栈 / Bridge 未启动：${detail}`,
+                since: Date.now(),
+              },
+            };
+            teleop.log("error", "B", `B 端仿真栈 / Bridge 不可达（bridge_unreachable）：${detail}`);
+            break;
+          }
+          case "arm_teleop_started":
+            teleop.log("info", "B", "右臂增量控制已接管（arm_teleop_started）");
+            break;
+          case "arm_teleop_rejected":
+            teleop.log("warn", "B", `右臂增量被拒绝：${String(data?.reason ?? "")}`);
+            break;
+          case "arm_teleop_sim_only":
+            teleop.log("warn", "B", "右臂增量遥操当前仅支持 sim 模式（arm_teleop_sim_only）");
+            break;
+          case "teleop_mode_rejected":
+            teleop.log(
+              "warn",
+              "B",
+              `运动模式被拒绝（mode=${String(data?.mode ?? "")}，profile=${String(data?.profile ?? "")}）：${String(data?.reason ?? "")}`,
+            );
+            break;
+          case "video_busy":
+            teleop.log("warn", "B", `视频通道被占用（cam=${String(data?.cam ?? "")}）`);
             break;
           case "sim_reset_done":
             activeReader?.resetFacing(0);
@@ -441,11 +614,67 @@ export const teleop = {
             teleop.log("warn", "B", `上肢回放被拒绝：${reason}`);
             break;
           }
+          case "control_switched": {
+            const activeTarget = String(data?.active ?? "teleop");
+            const nextActive = activeTarget === "vla";
+            const prompt = typeof data?.prompt === "string" ? data.prompt : store.vla.prompt;
+            const reason = typeof data?.reason === "string" ? data.reason : "";
+            store = {
+              ...store,
+              vla: {
+                ...store.vla,
+                active: nextActive,
+                prompt: nextActive ? prompt : store.vla.prompt,
+                lastError: undefined,
+              },
+            };
+            teleop.log(
+              reason === "operator_override" ? "warn" : "info",
+              "B",
+              nextActive
+                ? `已热切换至 VLA 自主接管（Prompt: "${prompt || "默认任务"}"）`
+                : reason === "operator_override"
+                  ? "检测到手柄 RT 强行接管，已立即切回 SONIC 遥操"
+                  : "已切回 SONIC 手柄遥操",
+            );
+            break;
+          }
+          case "control_switch_rejected": {
+            const reason = String(data?.reason ?? "rejected");
+            const detail = String(data?.detail ?? reason);
+            store = {
+              ...store,
+              vla: { ...store.vla, lastError: `切换被拒绝：${detail}` },
+            };
+            teleop.log("warn", "B", `VLA 控制切换被拒绝 (${reason})：${detail}`);
+            break;
+          }
+          case "vla_timeout":
+          case "vla_exit": {
+            const detail = String(
+              data?.detail ??
+                (event === "vla_timeout"
+                  ? "VLA 推理超时 (>500ms)，底层 SONIC 已保持最后安全姿态原地站稳"
+                  : "VLA 策略容器异常退出，底层 SONIC 已保持站稳并切回遥操"),
+            );
+            store = {
+              ...store,
+              vla: {
+                ...store.vla,
+                active: false,
+                ready: event === "vla_exit" ? false : store.vla.ready,
+                lastError: detail,
+              },
+            };
+            teleop.log("error", "B", `[${event}] ${detail}`);
+            break;
+          }
           case "safety_trip": {
             reArmRequired = true;
             const detail = String(data?.detail ?? "安全跳闸");
             store = {
               ...store,
+              vla: { ...store.vla, active: false },
               motion: { ...store.motion, active: false },
               estop: { state: "latched", hops: { a: true, b: true }, at: Date.now(), resetError: detail },
               session: { ...store.session, state: "estopped", reason: detail, since: Date.now() },
@@ -458,6 +687,7 @@ export const teleop = {
             const isNormal = reason === "a_request";
             store = {
               ...store,
+              vla: { ...store.vla, active: false },
               motion: { ...store.motion, active: false },
               policyLive: false,
               session: {
@@ -475,9 +705,22 @@ export const teleop = {
             );
             break;
           }
-          case "client_exit":
-            teleop.log("info", "B", `执行客户端退出 (rc=${String(data?.rc ?? 0)})`);
+          case "client_exit": {
+            const failed = typeof data?.rc === "number" && data.rc !== 0;
+            const reason = `B 端策略进程已退出 (rc=${String(data?.rc ?? "未知")})`;
+            reArmRequired = true;
+            store = {
+              ...store,
+              phase: "stopped",
+              policyLive: false,
+              motion: { ...store.motion, active: false },
+              session: store.session.state === "estopped" || store.session.state === "ended"
+                ? store.session
+                : { ...store.session, state: "ended", reason, since: Date.now() },
+            };
+            teleop.log(failed ? "error" : "info", "B", reason);
             break;
+          }
           case "busy":
           case "session_exists":
           case "bad_mode":

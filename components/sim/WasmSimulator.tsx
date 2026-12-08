@@ -1,0 +1,1059 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { createIntentReader } from "@/lib/input/intent";
+import { inputSampler } from "@/lib/input/sampler";
+import { BUILTIN_ROBOT, BUILTIN_SCENE } from "@/lib/sim/builtin";
+import { listStoredAssets, type StoredAsset } from "@/lib/sim/store";
+import { BUILTIN_G1_ONNX_URL } from "@/lib/wasm-sim/onnxPolicy";
+import {
+  deleteLocalPolicy,
+  listLocalPolicies,
+  parseLocalOnnxUpload,
+  type LocalOnnxPolicyRecord,
+} from "@/lib/wasm-sim/policyStore";
+import {
+  armJoints,
+  type ArmMotor,
+  type ArmSide,
+  type RobotModel,
+  type SimCommand,
+  type SimEvent,
+  type SimFrame,
+  type StoredScenePayload,
+  type VisualGeom,
+} from "@/lib/wasm-sim/protocol";
+import "./wasm-simulator.css";
+
+type SceneData = Extract<SimEvent, { type: "ready" }>;
+
+const armJointLabels = [
+  "肩俯仰",
+  "肩侧摆",
+  "肩偏航",
+  "肘关节",
+  "腕滚转",
+  "腕俯仰",
+  "腕偏航",
+];
+
+const BUILTIN_POLICY_ID = "__builtin_g1_velocity__";
+const LOCAL_PD_ID = "__local_pd__";
+
+function createPrimitive({ kind, size: [x, y, z] }: VisualGeom): THREE.BufferGeometry {
+  switch (kind) {
+    case "plane":
+      return new THREE.PlaneGeometry(x > 0 ? 2 * x : 100, y > 0 ? 2 * y : 100);
+    case "box":
+      return new THREE.BoxGeometry(2 * x, 2 * y, 2 * z);
+    case "sphere":
+      return new THREE.SphereGeometry(x, 24, 16);
+    case "ellipsoid":
+      return new THREE.SphereGeometry(1, 24, 16).scale(x, y, z);
+    case "cylinder":
+      return new THREE.CylinderGeometry(x, x, 2 * y, 24).rotateX(Math.PI / 2);
+    case "capsule":
+      return new THREE.CapsuleGeometry(x, 2 * y, 8, 24).rotateX(Math.PI / 2);
+    default:
+      throw new Error(`Invalid primitive geom kind: ${kind}`);
+  }
+}
+
+function WasmViewport({
+  scene,
+  sceneGeneration,
+  robotModel,
+  frameRef,
+}: {
+  scene: SceneData;
+  sceneGeneration: number;
+  robotModel: RobotModel;
+  frameRef: RefObject<SimFrame | null>;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [webglError, setWebglError] = useState("");
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    setWebglError("");
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+    } catch {
+      setWebglError("当前浏览器无法创建 WebGL 视图。");
+      return;
+    }
+
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.65));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    host.innerHTML = "";
+    host.appendChild(renderer.domElement);
+
+    const threeScene = new THREE.Scene();
+    threeScene.background = new THREE.Color("#e6ebf0");
+    threeScene.fog = new THREE.Fog("#e6ebf0", 4, 10);
+
+    const width = Math.max(1, host.clientWidth);
+    const height = Math.max(1, host.clientHeight);
+    const camera = new THREE.PerspectiveCamera(38, width / height, 0.02, 100);
+    camera.up.set(0, 0, 1);
+    if (robotModel === "h1") {
+      camera.position.set(3.5, -2.8, 2.2);
+    } else {
+      camera.position.set(2.65, -2.12, 1.78);
+    }
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0.22, 0, robotModel === "h1" ? 0.95 : 0.56);
+    controls.minDistance = 0.7;
+    controls.maxDistance = 7;
+    controls.maxPolarAngle = Math.PI / 2 - 0.06;
+    controls.enableDamping = true;
+    controls.update();
+
+    const hemi = new THREE.HemisphereLight("#f2f6ff", "#8493a2", 2.1);
+    threeScene.add(hemi);
+
+    const dirMain = new THREE.DirectionalLight("#ffffff", 3.2);
+    dirMain.position.set(3, -2, 5);
+    dirMain.castShadow = true;
+    dirMain.shadow.mapSize.set(1024, 1024);
+    dirMain.shadow.camera.left = -2;
+    dirMain.shadow.camera.right = 2;
+    dirMain.shadow.camera.top = 2;
+    dirMain.shadow.camera.bottom = -2;
+    dirMain.shadow.normalBias = 0.02;
+    threeScene.add(dirMain);
+
+    const dirFill = new THREE.DirectionalLight("#ffffff", 1.4);
+    dirFill.position.set(-2, 3, 2.5);
+    threeScene.add(dirFill);
+
+    const meshGeometries = scene.meshes.map(({ positions, triangles }) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      geo.setIndex(new THREE.BufferAttribute(triangles, 1));
+      geo.computeVertexNormals();
+      return geo;
+    });
+
+    const disposableGeometries: THREE.BufferGeometry[] = [...meshGeometries];
+    const disposableMaterials: THREE.Material[] = [];
+    const meshes: THREE.Mesh[] = [];
+
+    for (const geom of scene.geoms) {
+      let geometry: THREE.BufferGeometry;
+      if (geom.kind === "mesh") {
+        geometry = meshGeometries[geom.mesh];
+      } else {
+        geometry = createPrimitive(geom);
+        disposableGeometries.push(geometry);
+      }
+      const [r, g, b, a] = geom.rgba;
+      const material = new THREE.MeshStandardMaterial({
+        color: new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace),
+        roughness: 0.44,
+        metalness: 0.16,
+        transparent: a < 1,
+        opacity: a,
+      });
+      disposableMaterials.push(material);
+
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.visible = false;
+      mesh.matrixAutoUpdate = false;
+      mesh.castShadow = geom.kind !== "plane";
+      mesh.receiveShadow = true;
+      threeScene.add(mesh);
+      meshes.push(mesh);
+    }
+
+    const resize = () => {
+      const w = Math.max(1, host.clientWidth);
+      const h = Math.max(1, host.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    };
+    resize();
+
+    const observer = new ResizeObserver(resize);
+    observer.observe(host);
+
+    let rafId = 0;
+    let lastTransforms: Float32Array | null = null;
+
+    const renderLoop = () => {
+      rafId = window.requestAnimationFrame(renderLoop);
+      const t = frameRef.current?.transforms;
+      if (t && t !== lastTransforms) {
+        lastTransforms = t;
+        for (let i = 0; i < meshes.length; i++) {
+          const mesh = meshes[i];
+          const n = i * 12;
+          mesh.matrix.set(
+            t[n + 3],
+            t[n + 4],
+            t[n + 5],
+            t[n],
+            t[n + 6],
+            t[n + 7],
+            t[n + 8],
+            t[n + 1],
+            t[n + 9],
+            t[n + 10],
+            t[n + 11],
+            t[n + 2],
+            0,
+            0,
+            0,
+            1,
+          );
+          mesh.matrixWorldNeedsUpdate = true;
+          mesh.visible = true;
+        }
+      }
+      controls.update();
+      renderer.render(threeScene, camera);
+    };
+    rafId = window.requestAnimationFrame(renderLoop);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+      controls.dispose();
+      for (const geo of disposableGeometries) geo.dispose();
+      for (const mat of disposableMaterials) mat.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === host) {
+        host.removeChild(renderer.domElement);
+      }
+    };
+  }, [scene, sceneGeneration, robotModel, frameRef]);
+
+  return (
+    <>
+      <div ref={hostRef} className="wasm-sim-canvas-host" />
+      {webglError && (
+        <div className="wasm-sim-overlay" role="alert">
+          <strong>WebGL 初始化失败</strong>
+          <span>{webglError}</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
+  const worker = useRef<Worker | null>(null);
+  const pending = useRef<Worker | null>(null);
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const policyFileInput = useRef<HTMLInputElement | null>(null);
+  const sceneFile = useRef<File | null>(null);
+  const storedSceneRef = useRef<StoredScenePayload | null>(null);
+  const viewport = useRef<HTMLElement | null>(null);
+  const frame = useRef<SimFrame | null>(null);
+  const shouldRun = useRef(true);
+
+  const [scene, setScene] = useState<SceneData | null>(null);
+  const [status, setStatus] = useState<SimFrame | null>(null);
+  const [error, setError] = useState("");
+  const [policyError, setPolicyError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [sceneName, setSceneName] = useState("默认 G1");
+  const [sceneGeneration, setSceneGeneration] = useState(0);
+  const [robotModel, setRobotModel] = useState<RobotModel>("g1-full");
+
+  const [storedAssets, setStoredAssets] = useState<StoredAsset[]>([]);
+  const [selectedAssetId, setSelectedAssetId] = useState("");
+
+  const [localPolicies, setLocalPolicies] = useState<LocalOnnxPolicyRecord[]>([]);
+  const [selectedPolicyId, setSelectedPolicyId] = useState<string>(BUILTIN_POLICY_ID);
+
+  const [directKeyboard, setDirectKeyboard] = useState(true);
+  const [inputHud, setInputHud] = useState<{
+    padConnected: boolean;
+    deadman: boolean;
+    vx: number;
+    vy: number;
+    wz: number;
+  }>({ padConnected: false, deadman: false, vx: 0, vy: 0, wz: 0 });
+
+  const armSelection = useRef<{ side: ArmSide; joint: number }>({ side: "left", joint: 0 });
+  const [selectedArm, setSelectedArm] = useState(armSelection.current);
+
+  const command = useCallback((message: SimCommand) => {
+    worker.current?.postMessage(message);
+  }, []);
+
+  const applyPolicySelection = useCallback(
+    (policyId: string, policiesList: LocalOnnxPolicyRecord[]) => {
+      setPolicyError("");
+      setSelectedPolicyId(policyId);
+      if (policyId === LOCAL_PD_ID) {
+        command({ type: "policy-load", mode: "pd" });
+        return;
+      }
+      if (policyId === BUILTIN_POLICY_ID) {
+        command({
+          type: "policy-load",
+          mode: "onnx",
+          policyUrl: BUILTIN_G1_ONNX_URL,
+          policyName: "内置 G1 速度策略 (ONNX 29-DoF)",
+        });
+        return;
+      }
+      const found = policiesList.find((p) => p.id === policyId);
+      if (!found) return;
+      const copy = found.modelBytes.slice().buffer;
+      worker.current?.postMessage(
+        {
+          type: "policy-load",
+          mode: "onnx",
+          modelBytes: copy,
+          configText: found.configText,
+          policyName: found.name,
+        } satisfies SimCommand,
+        [copy],
+      );
+    },
+    [command],
+  );
+
+  const load = useCallback(
+    (
+      file: File | null,
+      model: RobotModel = "g1-full",
+      stored?: { name: string; payload: StoredScenePayload } | null,
+    ) => {
+      pending.current?.terminate();
+      const instance = new Worker(new URL("@/lib/wasm-sim/g1.worker.ts", import.meta.url), {
+        type: "module",
+      });
+      pending.current = instance;
+      setLoading(true);
+      setError("");
+      setPolicyError("");
+      let candidate: SceneData | null = null;
+      let lastUpdate = -Infinity;
+
+      const fail = (message: string) => {
+        if (pending.current === instance) {
+          instance.terminate();
+          pending.current = null;
+          setLoading(false);
+          setError(message);
+        } else if (worker.current === instance) {
+          instance.terminate();
+          worker.current = null;
+          setScene(null);
+          setStatus(null);
+          setError(message);
+        }
+      };
+
+      instance.onmessage = ({ data }: MessageEvent<SimEvent>) => {
+        if (pending.current !== instance && worker.current !== instance) return;
+        if (data.type === "policy-error") {
+          setPolicyError(data.message);
+        } else if (data.type === "error") {
+          fail(data.message);
+        } else if (data.type === "ready") {
+          candidate = data;
+        } else if (data.type === "frame") {
+          if (pending.current === instance && candidate) {
+            worker.current?.terminate();
+            worker.current = instance;
+            pending.current = null;
+            frame.current = data.frame;
+            setScene(candidate);
+            setSceneGeneration((generation) => generation + 1);
+            setSceneName(
+              stored?.name ??
+                file?.name ??
+                (model === "go2" ? "默认 Go2" : model === "h1" ? "默认 H1" : "默认 G1"),
+            );
+            sceneFile.current = file;
+            storedSceneRef.current = stored?.payload ?? null;
+            setRobotModel(model);
+            setSelectedPolicyId(candidate.g1 ? BUILTIN_POLICY_ID : LOCAL_PD_ID);
+            setStatus(data.frame);
+            setLoading(false);
+            instance.postMessage({
+              type: "run",
+              running: shouldRun.current && !document.hidden,
+            } satisfies SimCommand);
+            return;
+          }
+          const previous = frame.current;
+          frame.current = data.frame;
+          const now = performance.now();
+          if (
+            !previous ||
+            now - lastUpdate > 100 ||
+            previous.harness !== data.frame.harness ||
+            previous.running !== data.frame.running ||
+            previous.policyMode !== data.frame.policyMode ||
+            previous.policyState !== data.frame.policyState ||
+            data.frame.time < previous.time
+          ) {
+            setStatus(data.frame);
+            lastUpdate = now;
+          }
+        }
+      };
+      instance.onerror = (event) => fail(event.message || "仿真 Worker 意外停止。");
+
+      const clonedStored = stored
+        ? {
+            entry: stored.payload.entry,
+            files: stored.payload.files.map((f) => ({ path: f.path, data: f.data.slice() })),
+          }
+        : null;
+
+      instance.postMessage({
+        type: "load",
+        file,
+        robotModel: model,
+        storedScene: clonedStored,
+        autoLoadBuiltinOnnx: model === "g1-full" || model === "g1-body",
+      } satisfies SimCommand);
+    },
+    [],
+  );
+
+  // Initial load: read IndexedDB stored assets, local ONNX policies, and optional ?asset=<id>
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      listStoredAssets().catch(() => [] as StoredAsset[]),
+      listLocalPolicies().catch(() => [] as LocalOnnxPolicyRecord[]),
+    ]).then(([assets, policies]) => {
+      if (cancelled) return;
+      setStoredAssets(assets);
+      setLocalPolicies(policies);
+
+      const params = new URLSearchParams(window.location.search);
+      const assetId = params.get("asset");
+      const builtinParam = params.get("builtin");
+      const modelParam = params.get("model");
+      const validModels: RobotModel[] = ["g1-full", "g1-body", "go2", "h1"];
+      const initialModel: RobotModel = validModels.includes(modelParam as RobotModel)
+        ? (modelParam as RobotModel)
+        : "g1-full";
+
+      const matched = assetId ? assets.find((a) => a.id === assetId) : undefined;
+      if (matched) {
+        setSelectedAssetId(matched.id);
+        load(null, initialModel, {
+          name: `资产库 · ${matched.name}`,
+          payload: { entry: matched.entry, files: matched.files },
+        });
+      } else if (builtinParam === BUILTIN_ROBOT.id) {
+        setSelectedAssetId(BUILTIN_ROBOT.id);
+        load(null, initialModel, {
+          name: `内置 · ${BUILTIN_ROBOT.name}`,
+          payload: {
+            entry: BUILTIN_ROBOT.entry,
+            files: [{ path: BUILTIN_ROBOT.entry, data: new TextEncoder().encode(BUILTIN_ROBOT.xml) }],
+          },
+        });
+      } else if (builtinParam === BUILTIN_SCENE.id) {
+        setSelectedAssetId(BUILTIN_SCENE.id);
+        load(null, initialModel, {
+          name: `内置 · ${BUILTIN_SCENE.name}`,
+          payload: {
+            entry: BUILTIN_SCENE.entry,
+            files: [{ path: BUILTIN_SCENE.entry, data: new TextEncoder().encode(BUILTIN_SCENE.xml) }],
+          },
+        });
+      } else {
+        load(null, initialModel);
+      }
+    });
+
+    const syncVisibility = () =>
+      worker.current?.postMessage({
+        type: "run",
+        running: shouldRun.current && !document.hidden,
+      } satisfies SimCommand);
+    document.addEventListener("visibilitychange", syncVisibility);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", syncVisibility);
+      worker.current?.terminate();
+      pending.current?.terminate();
+      worker.current = null;
+      pending.current = null;
+    };
+  }, [load]);
+
+  const canControl = Boolean(scene && status);
+  const policyReady = status?.policyMode === "onnx" && status.policyState === "ready";
+  const canDrive = Boolean(policyReady && status?.running && !status.harness);
+  const canControlArms = Boolean(scene?.g1 && policyReady && status?.running);
+  const stateLabel =
+    !scene && error ? "加载失败" : !status ? "加载中" : status.running ? "运行中" : "已暂停";
+  const robotLabel =
+    robotModel === "go2" ? "Unitree Go2" : robotModel === "h1" ? "Unitree H1" : "Unitree G1";
+  const activeMotor: ArmMotor = `${selectedArm.side}_${armJoints[selectedArm.joint]}`;
+  const armState = status?.arms[activeMotor];
+
+  // Unified lib/input/ (Xbox gamepad RT deadman + keyboard) velocity loop @ 50 Hz
+  useEffect(() => {
+    if (!canControl) return;
+    inputSampler.start();
+    const reader = createIntentReader({
+      limits: { vx: 1.0, vy: 0.3, wz: 0.6, ax: 1.0, awz: 1.5, maxSpeed: 1.0 },
+      profile: "safe",
+    });
+
+    const offEstop = inputSampler.onGlobalEstop(() => {
+      command({ type: "vel-cmd", vx: 0, vy: 0, wz: 0 });
+      command({ type: "reset" });
+    });
+
+    let lastVx = 0;
+    let lastVy = 0;
+    let lastWz = 0;
+    let hudTick = 0;
+
+    const interval = window.setInterval(() => {
+      const snap = inputSampler.getSnapshot();
+      const padConnected = Boolean(snap.pad?.connected);
+      const intent = reader.read(snap, performance.now());
+
+      let vx = 0;
+      let vy = 0;
+      let wz = 0;
+
+      if (canDrive) {
+        if (intent.deadman) {
+          vx = intent.loco.vx;
+          vy = intent.loco.vy;
+          wz = intent.loco.wz;
+        } else if (directKeyboard && !padConnected && !snap.focusLost) {
+          const keys = snap.keys;
+          const fwd =
+            (keys.has("w") || keys.has("arrowup") ? 1 : 0) -
+            (keys.has("s") || keys.has("arrowdown") ? 1 : 0);
+          const lat = (keys.has("a") ? 1 : 0) - (keys.has("d") ? 1 : 0);
+          const yaw =
+            (keys.has("q") || keys.has("arrowleft") ? 1 : 0) -
+            (keys.has("e") || keys.has("arrowright") ? 1 : 0);
+          vx = fwd > 0 ? 0.65 : fwd < 0 ? -0.4 : 0;
+          vy = lat * 0.25;
+          wz = yaw * 0.5;
+        }
+      }
+
+      if (intent.events.includes("estop")) {
+        vx = 0;
+        vy = 0;
+        wz = 0;
+        command({ type: "reset" });
+      }
+
+      if (
+        Math.abs(vx - lastVx) > 1e-3 ||
+        Math.abs(vy - lastVy) > 1e-3 ||
+        Math.abs(wz - lastWz) > 1e-3
+      ) {
+        lastVx = vx;
+        lastVy = vy;
+        lastWz = wz;
+        command({ type: "vel-cmd", vx, vy, wz });
+      }
+
+      hudTick += 1;
+      if (hudTick >= 5) {
+        hudTick = 0;
+        setInputHud({ padConnected, deadman: intent.deadman, vx, vy, wz });
+      }
+    }, 20);
+
+    return () => {
+      window.clearInterval(interval);
+      offEstop();
+      inputSampler.stop();
+      command({ type: "vel-cmd", vx: 0, vy: 0, wz: 0 });
+    };
+  }, [canControl, canDrive, directKeyboard, command]);
+
+  // Arm joint keyboard fine-tuning (1-7, J/L, [/] or 0 to center)
+  useEffect(() => {
+    if (!canControlArms) return;
+    const pressed = new Set<string>();
+    const jointKeys = armJoints.map((_, index) => String(index + 1));
+    const selectionKeys = [...jointKeys, "j", "l", "0"];
+    const armDriveKeys = ["[", "]"];
+    const currentMotor = (): ArmMotor =>
+      `${armSelection.current.side}_${armJoints[armSelection.current.joint]}`;
+
+    const sendArm = () => {
+      const dir = pressed.has("]") === pressed.has("[") ? 0 : pressed.has("]") ? 1 : -1;
+      command({ type: "arm-drive", motor: currentMotor(), direction: dir });
+    };
+
+    const keydown = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if (
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        (event.target instanceof HTMLElement &&
+          event.target.matches("input, textarea, select, [contenteditable]"))
+      ) {
+        return;
+      }
+      if (!selectionKeys.includes(key) && !armDriveKeys.includes(key)) return;
+      event.preventDefault();
+      if (pressed.has(key) || (event.repeat && selectionKeys.includes(key))) return;
+      if (key === "0") {
+        pressed.clear();
+        command({ type: "arm-center" });
+      } else if (selectionKeys.includes(key)) {
+        const { side, joint } = armSelection.current;
+        const jointIndex = jointKeys.indexOf(key);
+        armSelection.current = {
+          side: key === "j" ? "left" : key === "l" ? "right" : side,
+          joint: jointIndex >= 0 ? jointIndex : joint,
+        };
+        setSelectedArm(armSelection.current);
+        sendArm();
+      } else {
+        pressed.add(key);
+        sendArm();
+      }
+    };
+
+    const keyup = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if (!pressed.delete(key)) return;
+      sendArm();
+    };
+
+    const stop = () => {
+      pressed.clear();
+      sendArm();
+    };
+
+    window.addEventListener("keydown", keydown, true);
+    window.addEventListener("keyup", keyup, true);
+    window.addEventListener("blur", stop);
+    return () => {
+      window.removeEventListener("keydown", keydown, true);
+      window.removeEventListener("keyup", keyup, true);
+      window.removeEventListener("blur", stop);
+      stop();
+    };
+  }, [canControlArms, command]);
+
+  const handleUploadPolicy = async (file: File) => {
+    setPolicyError("");
+    try {
+      const record = await parseLocalOnnxUpload(file, robotModel);
+      const nextList = [record, ...localPolicies.filter((p) => p.id !== record.id)];
+      setLocalPolicies(nextList);
+      applyPolicySelection(record.id, nextList);
+    } catch (err) {
+      setPolicyError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteSelectedPolicy = async () => {
+    if (selectedPolicyId === BUILTIN_POLICY_ID || selectedPolicyId === LOCAL_PD_ID) return;
+    await deleteLocalPolicy(selectedPolicyId);
+    const nextList = localPolicies.filter((p) => p.id !== selectedPolicyId);
+    setLocalPolicies(nextList);
+    applyPolicySelection(scene?.g1 ? BUILTIN_POLICY_ID : LOCAL_PD_ID, nextList);
+  };
+
+  const handleSelectStoredAsset = (assetId: string) => {
+    setSelectedAssetId(assetId);
+    if (!assetId) {
+      load(null, robotModel, null);
+      return;
+    }
+    if (assetId === BUILTIN_ROBOT.id) {
+      load(null, robotModel, {
+        name: `内置 · ${BUILTIN_ROBOT.name}`,
+        payload: {
+          entry: BUILTIN_ROBOT.entry,
+          files: [{ path: BUILTIN_ROBOT.entry, data: new TextEncoder().encode(BUILTIN_ROBOT.xml) }],
+        },
+      });
+      return;
+    }
+    if (assetId === BUILTIN_SCENE.id) {
+      load(null, robotModel, {
+        name: `内置 · ${BUILTIN_SCENE.name}`,
+        payload: {
+          entry: BUILTIN_SCENE.entry,
+          files: [{ path: BUILTIN_SCENE.entry, data: new TextEncoder().encode(BUILTIN_SCENE.xml) }],
+        },
+      });
+      return;
+    }
+    const found = storedAssets.find((a) => a.id === assetId);
+    if (!found) return;
+    load(null, robotModel, {
+      name: `资产库 · ${found.name}`,
+      payload: { entry: found.entry, files: found.files },
+    });
+  };
+
+  const modelPolicies = localPolicies.filter((p) => p.robotModel === robotModel);
+
+  return (
+    <div className="wasm-sim">
+      {onBack && (
+        <div className="wasm-sim-topbar">
+          <div className="wasm-sim-title">
+            <h2>
+              {robotLabel} <span>纯本地 WASM 沙盒</span>
+            </h2>
+          </div>
+          <button type="button" className="btn" onClick={onBack}>
+            ← 返回
+          </button>
+        </div>
+      )}
+
+      <div className="wasm-sim-workspace">
+        <section
+          ref={viewport}
+          className="wasm-sim-viewport"
+          tabIndex={0}
+          aria-label="三维物理仿真视图"
+          onPointerDown={() => viewport.current?.focus({ preventScroll: true })}
+        >
+          {scene && (
+            <WasmViewport
+              scene={scene}
+              sceneGeneration={sceneGeneration}
+              robotModel={robotModel}
+              frameRef={frame}
+            />
+          )}
+          {!scene && (
+            <div className="wasm-sim-overlay" role={error ? "alert" : "status"}>
+              <strong>{error ? "启动仿真失败" : `正在加载 ${robotLabel} 场景`}</strong>
+              <span>{error || "正在准备 MuJoCo WASM、MJCF 和机器人网格…"}</span>
+            </div>
+          )}
+
+          {canControl && (
+            <section className="wasm-sim-arm-help" aria-label="输入与策略状态">
+              <strong>
+                {inputHud.padConnected
+                  ? inputHud.deadman
+                    ? "🎮 手柄已激活 (RT 按下)"
+                    : "🎮 手柄已连接 · 按住 RT 控制行走"
+                  : directKeyboard
+                    ? "⌨️ 键盘直控 · WASD 平移 · Q/E 转向"
+                    : "⌨️ 键盘死人开关 · Shift + WASD 平移 · Q/E 转向"}
+              </strong>
+              <p>
+                目标速度：vx {inputHud.vx.toFixed(2)} · vy {inputHud.vy.toFixed(2)} · wz{" "}
+                {inputHud.wz.toFixed(2)}
+              </p>
+              {canControlArms && (
+                <>
+                  <p style={{ marginTop: 4 }}>
+                    手臂微调：<b>{selectedArm.side === "left" ? "左臂" : "右臂"}</b> ·{" "}
+                    {armJointLabels[selectedArm.joint]}
+                    {armState ? ` (${armState.angle.toFixed(2)} rad)` : ""}
+                  </p>
+                  <p>1–7 选关节 · J/L 换臂 · [ / ] 调角 · 0 归零 · Esc 复位</p>
+                </>
+              )}
+            </section>
+          )}
+          <div className="wasm-sim-view-help">拖动旋转 · 滚轮缩放 · 右键拖动平移</div>
+        </section>
+
+        <aside className="wasm-sim-panel" aria-label="仿真控制与本地策略">
+          <div className="wasm-sim-panel-title">
+            <h3>本地沙盒控制</h3>
+            <span className="wasm-sim-state" data-running={Boolean(status?.running)}>
+              <i />
+              {stateLabel}
+            </span>
+          </div>
+
+          <div className="wasm-sim-selection">
+            <label htmlFor="robot-model">机器人模型</label>
+            <select
+              id="robot-model"
+              value={robotModel}
+              disabled={loading}
+              onChange={(event) => {
+                setSelectedAssetId("");
+                command({ type: "reset" });
+                load(null, event.target.value as RobotModel, null);
+              }}
+            >
+              <option value="g1-full">G1 · 43 轴（内置 ONNX 行走策略）</option>
+              <option value="g1-body">G1 · 29 轴（内置 ONNX 行走策略）</option>
+              <option value="go2">Go2 · 四足机器人（12 轴）</option>
+              <option value="h1">H1 · 人形机器人（19 轴）</option>
+            </select>
+
+            <label htmlFor="local-wbc-policy">浏览器本地 WBC 策略（ONNX Runtime Web）</label>
+            <select
+              id="local-wbc-policy"
+              value={selectedPolicyId}
+              disabled={loading || !canControl}
+              onChange={(event) => applyPolicySelection(event.target.value, localPolicies)}
+            >
+              {scene?.g1 && (
+                <option value={BUILTIN_POLICY_ID}>内置 G1 速度策略 (policy.onnx · 50Hz)</option>
+              )}
+              <option value={LOCAL_PD_ID}>纯本地 PD 站立（无神经网络）</option>
+              {modelPolicies.map((p) => (
+                <option key={p.id} value={p.id}>
+                  本地上传 · {p.name} ({(p.sizeBytes / 1024 / 1024).toFixed(1)} MB)
+                </option>
+              ))}
+            </select>
+
+            <div className="wasm-sim-inline-actions">
+              <input
+                ref={policyFileInput}
+                type="file"
+                accept=".onnx,.zip,.tar.gz,.tgz"
+                hidden
+                onChange={(event) => {
+                  const f = event.target.files?.[0];
+                  if (f) void handleUploadPolicy(f);
+                  event.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="wasm-sim-mini-btn"
+                disabled={loading || !canControl}
+                onClick={() => policyFileInput.current?.click()}
+                title="支持上传 .zip/.tar.gz（含 policy.onnx + deploy.yaml 自动重映射关节序）或单个 .onnx（仅存浏览器 IndexedDB，≤50MB）"
+              >
+                + 上传 .onnx / .tar.gz
+              </button>
+              {selectedPolicyId !== BUILTIN_POLICY_ID && selectedPolicyId !== LOCAL_PD_ID && (
+                <button
+                  type="button"
+                  className="wasm-sim-mini-btn danger"
+                  onClick={() => void handleDeleteSelectedPolicy()}
+                >
+                  删除该策略
+                </button>
+              )}
+            </div>
+
+            <p className="wasm-sim-hint">
+              推荐打包 <code>policy.onnx + deploy.yaml</code>（<code>.zip/.tar.gz</code>）自动重映射关节序；本地浏览器仅支持 <code>.onnx</code>，若为 PyTorch <code>.pt</code> 权重可改传云端或先导出。{" "}
+              <Link
+                href="/m/guide?tab=local-wasm"
+                style={{ color: "var(--accent-strong)", textDecoration: "underline", fontWeight: 500 }}
+              >
+                查看本地适配契约与 .pt 转 .onnx 脚本 →
+              </Link>
+            </p>
+            {scene?.customRobotNotice && (
+              <p className="wasm-sim-hint" role="alert">
+                {scene.customRobotNotice}
+              </p>
+            )}
+
+            {!scene?.g1 && !loading && (
+              <p className="wasm-sim-hint">
+                当前机型默认运行本地 PD 站立；如需行走可点击上方上传适配该机型的 .onnx + deploy.yaml。
+              </p>
+            )}
+            {policyError && (
+              <p className="wasm-sim-hint" role="alert">
+                策略错误：{policyError}
+              </p>
+            )}
+
+            <label htmlFor="stored-asset-select">从「资产与策略库」加载场景</label>
+            <select
+              id="stored-asset-select"
+              value={selectedAssetId}
+              disabled={loading}
+              onChange={(event) => handleSelectStoredAsset(event.target.value)}
+            >
+              <option value="">默认内置场景 ({robotLabel})</option>
+              <option value={BUILTIN_ROBOT.id}>[内置] {BUILTIN_ROBOT.name}</option>
+              <option value={BUILTIN_SCENE.id}>[内置] {BUILTIN_SCENE.name}</option>
+              {storedAssets.map((asset) => (
+                <option key={asset.id} value={asset.id}>
+                  [{asset.kind}] {asset.name}
+                </option>
+              ))}
+            </select>
+
+            <label className="wasm-sim-checkbox">
+              <input
+                type="checkbox"
+                checked={directKeyboard}
+                onChange={(e) => setDirectKeyboard(e.target.checked)}
+              />
+              <span>无手柄时键盘免按 Shift 直接控制 WASD</span>
+            </label>
+          </div>
+
+          <div className="wasm-sim-controls">
+            <button
+              type="button"
+              className="wasm-sim-primary"
+              disabled={!canControl}
+              onClick={() => {
+                shouldRun.current = !shouldRun.current;
+                command({ type: "run", running: shouldRun.current && !document.hidden });
+              }}
+            >
+              {status?.running ? "⏸ 暂停" : "▶ 继续"}
+            </button>
+            <button
+              type="button"
+              disabled={!canControl}
+              onClick={() => command({ type: "reset" })}
+            >
+              ↺ 复位
+            </button>
+            <button
+              type="button"
+              className="wasm-sim-harness"
+              disabled={!canControl || !scene?.supportsHarness}
+              onClick={() => {
+                command({ type: "toggle-harness" });
+                if (status?.harness) viewport.current?.focus({ preventScroll: true });
+              }}
+            >
+              {status?.harness ? "放开保护绳（开始行走）" : "挂上保护绳"}
+            </button>
+          </div>
+
+          <div className="wasm-sim-controls">
+            <input
+              ref={fileInput}
+              aria-label="选择场景文件"
+              type="file"
+              accept=".xml,.zip,.mjz,.tar.gz,.tgz"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) {
+                  setSelectedAssetId("");
+                  load(file, robotModel, null);
+                }
+                event.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInput.current?.click()}
+              title="导入 MJCF .xml、.zip 或 .tar.gz（≤50MB；纯环境包将自动挂载平台机器人本体）"
+            >
+              打开本地场景
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedAssetId("");
+                load(null, robotModel, null);
+              }}
+            >
+              恢复默认场景
+            </button>
+          </div>
+
+          <p className="wasm-sim-hint" data-testid="scene-name">
+            {loading ? "正在编译场景…" : `当前场景：${sceneName}`}
+          </p>
+          {error && scene && (
+            <p className="wasm-sim-hint" role="alert">
+              场景加载失败，已保留当前场景。{error}
+            </p>
+          )}
+          <p className="wasm-sim-hint">
+            策略状态：
+            {status?.policyMode === "onnx"
+              ? status.policyState === "ready"
+                ? `ONNX 就绪 · ${status.policyName}`
+                : status.policyState === "loading"
+                  ? "正在加载 ONNX Runtime Web…"
+                  : "ONNX 异常（已回退 PD）"
+              : "本地 PD 站立"}
+          </p>
+
+          <h3 className="wasm-sim-telemetry-title">实时状态</h3>
+          <dl className="wasm-sim-telemetry">
+            <div>
+              <dt>仿真时间</dt>
+              <dd data-testid="sim-time">
+                {status?.time.toFixed(2) ?? "—"} <small>s</small>
+              </dd>
+            </div>
+            <div>
+              <dt>ONNX 推理耗时</dt>
+              <dd>
+                {status?.policyMode === "onnx" && status.policyState === "ready"
+                  ? status.inferMs.toFixed(1)
+                  : "—"}{" "}
+                <small>ms</small>
+              </dd>
+            </div>
+            <div>
+              <dt>基座高度</dt>
+              <dd data-testid="pelvis-height">
+                {scene?.supportsHarness ? (status?.pelvisHeight.toFixed(3) ?? "—") : "—"}{" "}
+                <small>m</small>
+              </dd>
+            </div>
+            {scene?.g1 && (
+              <div>
+                <dt>世界坐标 X</dt>
+                <dd data-testid="pelvis-x">
+                  {status?.pelvisX.toFixed(3) ?? "—"} <small>m</small>
+                </dd>
+              </div>
+            )}
+            {scene?.g1 && (
+              <div>
+                <dt>机身朝向</dt>
+                <dd data-testid="base-heading">
+                  {status?.headingDegrees.toFixed(1) ?? "—"} <small>°</small>
+                </dd>
+              </div>
+            )}
+            <div>
+              <dt>接触点</dt>
+              <dd>{status?.contacts ?? "—"}</dd>
+            </div>
+            <div>
+              <dt>虚拟保护绳</dt>
+              <dd className="wasm-sim-harness-status" data-attached={status?.harness}>
+                {status ? (status.harness ? "已挂上" : "已放开") : "—"}
+              </dd>
+            </div>
+          </dl>
+          {scene && (
+            <p className="wasm-sim-runtime">
+              MuJoCo {scene.version} · {scene.actuatorCount} 个执行器 · 零服务端依赖
+            </p>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}

@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import CloudAssetsPanel from "@/components/assets/CloudAssetsPanel";
+import DevContainerPanel from "@/components/assets/DevContainerPanel";
 import SimStage from "@/components/sim/SimStage";
 import { BUILTIN_ROBOT, BUILTIN_SCENE } from "@/lib/sim/builtin";
 import { fileMapFromXml, SimEngine, type SimAssetFiles } from "@/lib/sim/engine";
@@ -49,6 +51,7 @@ type AssetItem = {
   entry: string;
   files?: SimAssetFiles;
   mjbUrl?: string;
+  sandboxHref?: string;
   kind: AssetKind;
   builtin?: boolean;
   tags: string[];
@@ -60,45 +63,80 @@ function builtinItems(): AssetItem[] {
   return [
     {
       id: G1_ROBOT_ID,
-      name: G1_ROBOT_NAME,
-      subtitle: "人形机器人 · 29 DoF + Dex3-1 灵巧手",
+      name: "Unitree G1 · 43 轴 (Dex3-1)",
+      subtitle: "人形机器人 · 29 DoF + Dex3-1 灵巧手 · 内置 50Hz ONNX 行走策略",
       entry: G1_ROBOT_ENTRY,
       kind: "robot",
       builtin: true,
-      tags: ["MJCF", "宇树", "人形", "双足", "内置"],
+      sandboxHref: "/m/sandbox?model=g1-full",
+      tags: ["MJCF", "宇树", "人形", "ONNX", "内置"],
       stats: G1_ROBOT_STATS,
       mjbUrl: G1_ROBOT_MJB_URL,
     },
     {
+      id: "builtin-g1-body",
+      name: "Unitree G1 · 29 轴 (固定手指)",
+      subtitle: "人形机器人 · 29 DoF 轻量化模型 · 内置 50Hz ONNX 行走策略",
+      entry: "g1_29dof_fixed_fingers.xml",
+      kind: "robot",
+      builtin: true,
+      sandboxHref: "/m/sandbox?model=g1-body",
+      tags: ["MJCF", "宇树", "人形", "ONNX", "内置"],
+      mjbUrl: G1_ROBOT_MJB_URL,
+    },
+    {
+      id: "builtin-go2",
+      name: "Unitree Go2 · 四足机器人 (12 轴)",
+      subtitle: "四足运动模型 · 本地 WASM 物理仿真与 PD 站立",
+      entry: "unitree_go2/scene.xml",
+      kind: "robot",
+      builtin: true,
+      sandboxHref: "/m/sandbox?model=go2",
+      tags: ["MJCF", "宇树", "四足", "内置"],
+    },
+    {
+      id: "builtin-h1",
+      name: "Unitree H1 · 全尺寸人形 (19 轴)",
+      subtitle: "全尺寸人形模型 · 本地 WASM 物理仿真与 PD 站立",
+      entry: "unitree_h1/scene.xml",
+      kind: "robot",
+      builtin: true,
+      sandboxHref: "/m/sandbox?model=h1",
+      tags: ["MJCF", "宇树", "人形", "内置"],
+    },
+    {
       id: BUILTIN_ROBOT.id,
       name: BUILTIN_ROBOT.name,
-      subtitle: "6-DoF 桌面级机械臂与夹爪",
+      subtitle: "6-DoF 桌面级机械臂与夹爪（支持本地沙盒直接打开）",
       entry: BUILTIN_ROBOT.entry,
       files: fileMapFromXml(BUILTIN_ROBOT.xml, BUILTIN_ROBOT.entry),
       kind: "robot",
       builtin: true,
+      sandboxHref: `/m/sandbox?builtin=${encodeURIComponent(BUILTIN_ROBOT.id)}`,
       tags: ["MJCF", "机械臂", "内置"],
       stats: BUILTIN_ROBOT.stats,
     },
     {
       id: G1_SCENE_ID,
       name: G1_SCENE_NAME,
-      subtitle: "标准空旷地面仿真环境",
+      subtitle: "标准空旷地面仿真环境（默认 G1 地面场景）",
       entry: G1_SCENE_ENTRY,
       files: fileMapFromXml(G1_SCENE_XML, G1_SCENE_ENTRY),
       kind: "scene",
       builtin: true,
+      sandboxHref: "/m/sandbox?model=g1-full",
       tags: ["MJCF", "地面场景", "内置"],
       stats: G1_SCENE_STATS,
     },
     {
       id: BUILTIN_SCENE.id,
       name: BUILTIN_SCENE.name,
-      subtitle: "桌面与方块抓取测试场景",
+      subtitle: "桌面与方块抓取测试场景（支持本地沙盒直接打开）",
       entry: BUILTIN_SCENE.entry,
       files: fileMapFromXml(BUILTIN_SCENE.xml, BUILTIN_SCENE.entry),
       kind: "scene",
       builtin: true,
+      sandboxHref: `/m/sandbox?builtin=${encodeURIComponent(BUILTIN_SCENE.id)}`,
       tags: ["MJCF", "桌面场景", "内置"],
       stats: BUILTIN_SCENE.stats,
     },
@@ -134,6 +172,7 @@ function ThumbPlaceholder({ kind }: { kind: AssetKind }) {
 }
 
 export default function AssetsPage() {
+  const [section, setSection] = useState<"policies" | "dev" | "scenes" | "catalog" | "local">("policies");
   const [items, setItems] = useState<AssetItem[]>(builtinItems);
   const [tab, setTab] = useState<"all" | AssetKind>("all");
   const [activeTag, setActiveTag] = useState<string | null>(null);
@@ -284,35 +323,63 @@ export default function AssetsPage() {
     key === "all" ? items.length : items.filter((i) => i.kind === key).length;
 
   const useHref = (item: AssetItem) => {
-    if (item.kind === "scene") return `/m/teleop?route=practice&scene=${item.id}`;
-    if (item.kind === "robot") return `/m/teleop?route=practice&robot=${item.id}`;
-    if (item.kind === "bundle") return `/m/teleop?route=practice&bundle=${item.id}`;
-    return "/m/teleop?route=practice";
+    if (item.sandboxHref) return item.sandboxHref;
+    if (!item.builtin) return `/m/sandbox?asset=${encodeURIComponent(item.id)}`;
+    return "/m/sandbox";
   };
 
   return (
     <div className="page">
       <div className="page-head">
-        <h1>资产广场</h1>
-        <p>机器人、场景与仿真资产管理 · 点击卡片“查看 3D”按需加载预览</p>
+        <h1>资产与策略库 (Assets)</h1>
+        <p>统一管理云端策略包 (BYOC 验签)、云仿真场景 (BYOS)、平台基础镜像与浏览器本地 WASM 资产</p>
         <div className="sp">
-          <Link className="btn" href="/m/teleop?route=practice">
-            打开练手
+          <Link className="btn" href="/m/sandbox">
+            打开本地沙盒
           </Link>
-          <button
-            type="button"
-            className="btn primary"
-            onClick={() => {
-              setError("");
-              setUploadOpen(true);
-            }}
-          >
-            上传资产
-          </button>
+          {section === "local" && (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                setError("");
+                setUploadOpen(true);
+              }}
+            >
+              上传本地 WASM 资产
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="plaza-toolbar" style={{ marginBottom: 14 }}>
+      <div className="plaza-pills" style={{ marginBottom: 14 }}>
+        {(
+          [
+            { key: "policies", label: "云端策略包 (快速上传 & 验签)" },
+            { key: "dev", label: "云端开发容器 (Dev Container)" },
+            { key: "scenes", label: "云端仿真场景 (BYOS)" },
+            { key: "catalog", label: "平台机型与基础镜像" },
+            { key: "local", label: "本地 WASM 资产库 (3D 预览)" },
+          ] as const
+        ).map((s) => (
+          <button
+            key={s.key}
+            type="button"
+            className={`plaza-pill${section === s.key ? " active" : ""}`}
+            onClick={() => setSection(s.key)}
+          >
+            <span>{s.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {section === "dev" ? (
+        <DevContainerPanel />
+      ) : section !== "local" ? (
+        <CloudAssetsPanel activeTab={section} />
+      ) : (
+        <>
+          <div className="plaza-toolbar" style={{ marginBottom: 14 }}>
         <div className="plaza-row">
           <div className="plaza-pills">
             {TABS.map((t) => (
@@ -414,11 +481,13 @@ export default function AssetsPage() {
 
                 <div className="plaza-actions">
                   <Link className="btn primary" href={useHref(item)}>
-                    在遥操中使用
+                    在本地沙盒打开
                   </Link>
-                  <button type="button" className="btn" onClick={() => setPreviewId(item.id)}>
-                    查看 3D
-                  </button>
+                  {(item.files || item.mjbUrl) && (
+                    <button type="button" className="btn" onClick={() => setPreviewId(item.id)}>
+                      查看 3D
+                    </button>
+                  )}
                   {!item.builtin ? (
                     <button
                       type="button"
@@ -622,7 +691,7 @@ export default function AssetsPage() {
               拖入或点击选择 .xml（MJCF）或 .zip（XML + 网格）
               <input
                 type="file"
-                accept=".xml,.zip"
+                accept=".xml,.zip,.mjz,.tar.gz,.tgz"
                 hidden
                 disabled={!!busy}
                 onChange={(e) => {
@@ -638,6 +707,8 @@ export default function AssetsPage() {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

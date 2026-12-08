@@ -4,28 +4,30 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { Role } from "@/lib/contract/types";
 import { teleop, useTeleop } from "@/lib/teleop/store";
-import PracticeRoute from "./PracticeRoute";
 import RemoteRoute from "./RemoteRoute";
 import RoutePicker, { type RouteChoice } from "./RoutePicker";
 
 const ROUTE_TITLES: Record<RouteChoice, string> = {
-  practice: "人机练手 · MuJoCo WASM（浏览器本地）",
-  sim: "云仿真 · B headless MuJoCo（经 A 中继）",
-  real: "真机遥操 · Unitree G1（经 A→B→C）",
+  sim: "云仿真 · B 端 headless MuJoCo（经 A 中继，支持 SONIC / VLA 验证）",
+  real: "真机评测与遥操 · Unitree G1 + Dex3-1（经 A→B→C）",
 };
 
 export default function TeleopWorkspace({ role = "operator" }: { role?: Role }) {
   const store = useTeleop();
   const [route, setRoute] = useState<RouteChoice | null>(null);
   const [initialStation, setInitialStation] = useState<string | undefined>(undefined);
+  const [initialPolicyId, setInitialPolicyId] = useState<number | undefined>(undefined);
   const readOnly = role === "viewer";
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const r = params.get("route");
     const st = params.get("station") || undefined;
+    const polRaw = params.get("policy");
+    const polNum = polRaw ? Number(polRaw) : NaN;
     if (st) setInitialStation(st);
-    if (r === "practice" || r === "sim" || r === "real") {
+    if (Number.isFinite(polNum) && polNum > 0) setInitialPolicyId(polNum);
+    if (r === "sim" || r === "real") {
       setRoute(r);
     }
   }, []);
@@ -46,12 +48,16 @@ export default function TeleopWorkspace({ role = "operator" }: { role?: Role }) 
   return (
     <div className="page page-fill">
       <div className="page-head">
-        <h1>遥操</h1>
-        <p>{route ? ROUTE_TITLES[route] : "选择遥操路线：练手 / 云仿真 / 真机（全部 loco-only）"}</p>
+        <h1>云端实验室 (Workspace)</h1>
+        <p>
+          {route
+            ? ROUTE_TITLES[route]
+            : "选择云端仿真或物理真机工位（遥操 / 数采 / 策略评测统一入口）"}
+        </p>
         <div className="sp">
           {route && (
             <button type="button" className="btn" onClick={() => chooseRoute(null)}>
-              切换路线
+              切换模式
             </button>
           )}
           <Link className="btn" href="/dev/gamepad">
@@ -70,13 +76,19 @@ export default function TeleopWorkspace({ role = "operator" }: { role?: Role }) 
 
       {!route ? (
         <RoutePicker onSelect={chooseRoute} />
-      ) : route === "practice" ? (
-        <PracticeRoute readOnly={readOnly} onBack={() => chooseRoute(null)} />
       ) : (
         <RemoteRoute
+          key={`${route}-${initialStation ?? ""}-${initialPolicyId ?? ""}`}
           backend={route}
           initialStationId={initialStation}
+          initialPolicyId={initialPolicyId}
           readOnly={readOnly}
+          onSwitchRoute={(next, sid) => {
+            if (sid) setInitialStation(sid);
+            if (next === "sim" || next === "real") {
+              chooseRoute(next);
+            }
+          }}
           onBack={() => chooseRoute(null)}
         />
       )}

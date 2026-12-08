@@ -1,5 +1,14 @@
 export function ModuleIcon({ id }: { id: string }) {
   switch (id) {
+    case "sandbox":
+      return (
+        <svg viewBox="0 0 24 24">
+          <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" />
+          <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" />
+          <circle cx="12" cy="7.5" r="1.2" />
+        </svg>
+      );
+    case "workspace":
     case "teleop":
       return (
         <svg viewBox="0 0 24 24">
@@ -16,6 +25,7 @@ export function ModuleIcon({ id }: { id: string }) {
           <path d="M7 9l3 3-3 3M13 15h4" />
         </svg>
       );
+    case "stations":
     case "devices":
       return (
         <svg viewBox="0 0 24 24">
@@ -44,6 +54,13 @@ export function ModuleIcon({ id }: { id: string }) {
         <svg viewBox="0 0 24 24">
           <circle cx="12" cy="12" r="9" />
           <path d="M8 12l3 3 5-6" />
+        </svg>
+      );
+    case "guide":
+      return (
+        <svg viewBox="0 0 24 24">
+          <path d="M4 5.5A2.5 2.5 0 016.5 3H20v17H6.5A2.5 2.5 0 004 22z" />
+          <path d="M4 5.5V20M8 7h8M8 11h8M8 15h5" />
         </svg>
       );
     case "settings":

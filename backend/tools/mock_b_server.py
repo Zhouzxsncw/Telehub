@@ -9,6 +9,7 @@ Mock B Server (edge-executor v1.2 联调桩，mvp_python_react.md §5.4)
 
 import asyncio
 import base64
+import hashlib
 import json
 import math
 import os
@@ -21,6 +22,9 @@ import websockets
 
 HOST = os.environ.get("MOCK_B_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MOCK_B_PORT", "8765"))
+MOCK_IDE_PORT = int(os.environ.get("MOCK_IDE_PORT", "18080"))
+_mock_ide_server_started = False
+_mock_dev_containers: dict[str, dict] = {}
 
 # 最小合法 1x1 JPEG 字节流（无额外依赖即可运行；若安装 Pillow 可替换为动态画面）
 TINY_JPEG = base64.b64decode(
@@ -65,12 +69,19 @@ class MockBState:
         self.last_arm_at: float = 0.0
         self.arm_q = [0.0, 0.0, 0.0, 0.0]  # r_shoulder_pitch, r_shoulder_roll, r_shoulder_yaw, r_elbow
 
+        # v2.0 VLA hot-switch state
+        self.vla_loaded: bool = False
+        self.vla_runtime: Optional[dict] = None
+        self.control_source: str = "teleop"  # "teleop" | "vla"
+        self.vla_prompt: str = ""
+
     def reset_pose(self) -> None:
         self.pos = [0.0, 0.0, 0.78]
         self.vel = [0.0, 0.0, 0.0]
         self.yaw = 0.0
         self.gait = 0.0
         self.motion_active = False
+        self.control_source = "teleop"
         self.arm_ud = 0.0
         self.arm_lr = 0.0
         self.arm_q = [0.0, 0.0, 0.0, 0.0]
@@ -81,6 +92,10 @@ class MockBState:
         self.connected = False
         self.live = False
         self.motion_active = False
+        self.vla_loaded = False
+        self.vla_runtime = None
+        self.control_source = "teleop"
+        self.vla_prompt = ""
         self.cmd_mode = 0
         self.cmd_speed = 0.0
         self.vel = [0.0, 0.0, 0.0]
@@ -109,8 +124,244 @@ async def send_event(ws, session_id: str, event: str, data: Optional[dict] = Non
     )
 
 
+async def send_log(ws, line: str, *, session_id: Optional[str] = None, job_id: Optional[str] = None, stream: str = "stdout") -> None:
+    await send_json(
+        ws,
+        {
+            "type": "log",
+            "session_id": session_id,
+            "job_id": job_id,
+            "stream": stream,
+            "ts": time.time(),
+            "line": line,
+        },
+    )
+
+
+async def run_mock_validation(ws, msg: dict) -> None:
+    job_id = str(msg.get("job_id") or "val_mock")
+    robot_model = str(msg.get("robot_model") or "g1_dex3")
+    image_id = str(msg.get("image_id") or "tongrobot/base:py310-torch2.4-cu121")
+    policy_mode = str(msg.get("policy_mode") or "vla_with_sonic")
+    bundle = msg.get("code_bundle") or {}
+    entrypoint = str(bundle.get("entrypoint") or "main:ExampleMyVLAPolicy")
+    steps = int(msg.get("steps") or 50)
+
+    await send_json(ws, {"type": "event", "job_id": job_id, "event": "asset_downloading", "ts": time.time(), "data": {"detail": bundle.get("url", "")}})
+    await send_log(ws, f"[Mock-B] Pulling bundle sha256={str(bundle.get('sha256', ''))[:12]}…", job_id=job_id)
+    await asyncio.sleep(0.4)
+
+    await send_json(ws, {"type": "event", "job_id": job_id, "event": "validating", "ts": time.time(), "data": {"image_id": image_id}})
+    await send_log(ws, f"[Mock-B] Starting container {image_id} (--network=none, robot={robot_model}, mode={policy_mode})", job_id=job_id)
+    await send_log(ws, f"[Mock-B] Importing entrypoint `{entrypoint}` & running on_init()…", job_id=job_id)
+    await asyncio.sleep(0.4)
+
+    if "fail" in entrypoint.lower():
+        await send_log(ws, f"[Mock-B] RuntimeError: Simulated NaN detected in motion_token at step 12", job_id=job_id, stream="stderr")
+        await send_json(
+            ws,
+            {
+                "type": "event",
+                "job_id": job_id,
+                "event": "validation_report",
+                "ts": time.time(),
+                "data": {
+                    "passed": False,
+                    "steps_completed": 12,
+                    "avg_step_ms": 41.0,
+                    "error_stage": "nan_check",
+                    "detail": "第 12 步检测到 motion_token 包含 NaN，验签未通过",
+                },
+            },
+        )
+        return
+
+    for milestone in (10, 25, steps):
+        await asyncio.sleep(0.35)
+        await send_log(
+            ws,
+            f"[Mock-B] Smoke step {min(milestone, steps)}/{steps} OK | shape=(64, 7, 7) | finite=True | step_ms=34.2",
+            job_id=job_id,
+        )
+
+    await send_json(
+        ws,
+        {
+            "type": "event",
+            "job_id": job_id,
+            "event": "validation_report",
+            "ts": time.time(),
+            "data": {
+                "passed": True,
+                "steps_completed": steps,
+                "avg_step_ms": 34.2,
+                "p95_step_ms": 48.6,
+                "error_stage": None,
+                "detail": f"{steps}/{steps} 步冒烟验签通过；动作维度 (64+7+7) 合法、无 NaN、无穿模爆炸。",
+            },
+        },
+    )
+
+
+async def ensure_mock_ide_server() -> int:
+    global _mock_ide_server_started
+    if _mock_ide_server_started:
+        return MOCK_IDE_PORT
+
+    async def handle_http(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            req_line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+            while True:
+                line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                if not line or line == b"\r\n":
+                    break
+            path = req_line.decode("utf-8", errors="ignore").split(" ")[1] if b" " in req_line else "/"
+            html = f"""<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>TeleHub Mock code-server</title>
+<style>
+  body {{ margin:0; font-family: ui-monospace, Menlo, monospace; background:#1e1e1e; color:#d4d4d4; padding:20px; }}
+  .box {{ border:1px solid #3c3c3c; border-radius:8px; padding:16px; background:#252526; }}
+  h2 {{ margin:0 0 8px; color:#4ec9b0; font-size:16px; }}
+  code {{ color:#ce9178; }}
+  pre {{ background:#111; padding:12px; border-radius:6px; overflow:auto; }}
+</style></head>
+<body>
+  <div class="box">
+    <h2>Mock code-server (Dev Container IDE 联调桩)</h2>
+    <p>当前代理路径：<code>{path}</code></p>
+    <p>实际部署到 B 端 4090 后，此处将渲染真实 <code>code-server</code>（VS Code 网页版 + 终端 + 拖拽上传 .zip/.tar.gz）。</p>
+    <pre>$ ls -la /workspace
+drwxr-xr-x main.py
+-rw-r--r-- manifest.yaml
+-rw-r--r-- tongrobot_vla_sdk.py
+$ python tongrobot_vla_sdk.py
+[PASS] 20/20 steps OK | avg: 18.4 ms | p95: 22.1 ms</pre>
+  </div>
+</body></html>""".encode("utf-8")
+            resp = (
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/html; charset=utf-8\r\n"
+                + f"Content-Length: {len(html)}\r\n".encode("ascii")
+                + b"Connection: close\r\n\r\n"
+                + html
+            )
+            writer.write(resp)
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    await asyncio.start_server(handle_http, "127.0.0.1", MOCK_IDE_PORT)
+    _mock_ide_server_started = True
+    return MOCK_IDE_PORT
+
+
+async def run_mock_dev_rpc(ws, msg: dict) -> None:
+    mtype = msg.get("type")
+    cid = str(msg.get("container_id") or "dev_mock")
+    if mtype == "dev_start":
+        ide_port = await ensure_mock_ide_server()
+        vol = f"/data/dev_volumes/{cid}"
+        _mock_dev_containers[cid] = {
+            "container_id": cid,
+            "image_id": msg.get("image_id"),
+            "robot_model": msg.get("robot_model"),
+            "gpu_enabled": bool(msg.get("gpu_enabled")),
+            "ide_port": ide_port,
+            "volume_path": vol,
+            "freeze_seq": 0,
+        }
+        await send_json(
+            ws,
+            {
+                "type": "event",
+                "event": "dev_ready",
+                "ts": time.time(),
+                "data": {"container_id": cid, "ide_port": ide_port, "volume_path": vol},
+            },
+        )
+    elif mtype == "dev_stop":
+        if msg.get("destroy_volume"):
+            _mock_dev_containers.pop(cid, None)
+        await send_json(
+            ws,
+            {
+                "type": "event",
+                "event": "dev_stopped",
+                "ts": time.time(),
+                "data": {"container_id": cid, "destroyed": bool(msg.get("destroy_volume"))},
+            },
+        )
+    elif mtype == "dev_freeze":
+        info = _mock_dev_containers.setdefault(cid, {"freeze_seq": 0})
+        info["freeze_seq"] = int(info.get("freeze_seq", 0)) + 1
+        seed = f"{cid}:{msg.get('artifact_name')}:{msg.get('entrypoint')}:{info['freeze_seq']}:{time.time()}"
+        sha = hashlib.sha256(seed.encode("utf-8")).hexdigest()
+        frozen_img = f"telehub-frozen/{cid}:{sha[:12]}"
+        bundle_url = f"http://127.0.0.1:8000/files/policies/{sha}.tar.gz"
+        await send_json(
+            ws,
+            {
+                "type": "event",
+                "event": "dev_frozen",
+                "ts": time.time(),
+                "data": {
+                    "container_id": cid,
+                    "sha256": sha,
+                    "frozen_image_id": frozen_img,
+                    "bundle_url": bundle_url,
+                },
+            },
+        )
+
+
 async def handle_control(ws) -> None:
-    # 单实例互斥：第二个连接收到 busy 后断开
+    # Peek first message: allow stateless `validate`, `dev_*` or `status` without competing for `active_ws`
+    try:
+        first_raw = await ws.recv()
+    except websockets.ConnectionClosed:
+        return
+    try:
+        first_msg = json.loads(first_raw)
+    except json.JSONDecodeError:
+        return
+
+    if first_msg.get("type") == "validate":
+        await run_mock_validation(ws, first_msg)
+        return
+
+    if first_msg.get("type") in ("dev_start", "dev_stop", "dev_freeze"):
+        await run_mock_dev_rpc(ws, first_msg)
+        return
+
+    if first_msg.get("type") == "status":
+        await send_json(
+            ws,
+            {
+                "type": "status",
+                "session": (
+                    {
+                        "session_id": state.session_id,
+                        "mode": state.mode,
+                        "backend": state.backend,
+                        "live": state.live,
+                        "motion_active": state.motion_active,
+                        "control_source": state.control_source,
+                    }
+                    if state.connected and state.session_id
+                    else None
+                ),
+                "latched": state.latched,
+                "bridge_host": "127.0.0.1",
+                "harness_enabled": state.harness_enabled if state.backend == "sim" else None,
+                "available_clips": ["wave"],
+            },
+        )
+        return
+
+    # 单实例互斥：第二个控制会话连接收到 busy 后断开
     if state.active_ws is not None and state.active_ws != ws:
         await send_event(ws, "", "busy")
         await ws.close(code=4009, reason="busy")
@@ -218,165 +469,218 @@ async def handle_control(ws) -> None:
             )
 
     pub_task = asyncio.create_task(state_publisher())
+
+    async def process_message(msg: dict) -> None:
+        nonlocal warmup_task
+        mtype = msg.get("type")
+        if mtype == "validate":
+            await run_mock_validation(ws, msg)
+            return
+        if mtype == "status":
+            await send_json(
+                ws,
+                {
+                    "type": "status",
+                    "session": (
+                        {
+                            "session_id": state.session_id,
+                            "mode": state.mode,
+                            "backend": state.backend,
+                            "live": state.live,
+                            "motion_active": state.motion_active,
+                            "control_source": state.control_source,
+                        }
+                        if state.connected and state.session_id
+                        else None
+                    ),
+                    "latched": state.latched,
+                    "bridge_host": "127.0.0.1",
+                    "harness_enabled": state.harness_enabled if state.backend == "sim" else None,
+                    "available_clips": ["wave"],
+                },
+            )
+            return
+
+        sid = msg.get("session_id", "")
+        if mtype == "connect":
+            state.session_id = sid
+            state.mode = msg.get("mode", "teleop")
+            state.backend = msg.get("backend", "sim")
+            state.latched = False
+            state.connected = True
+            state.live = False
+            state.control_source = "teleop"
+            state.vla_runtime = msg.get("runtime") if isinstance(msg.get("runtime"), dict) else None
+            state.vla_loaded = state.vla_runtime is not None
+            state.vla_prompt = ""
+            state.last_hb_at = time.monotonic()
+            state.last_teleop_at = time.monotonic()
+            if state.backend == "sim" and msg.get("reset_sim", True):
+                state.reset_pose()
+                await send_event(ws, sid, "harness_state", {"enabled": True, "pelvis_z": state.pos[2]})
+
+            if state.mode == "observe":
+                state.live = True
+                await send_event(ws, sid, "connected", {"mode": state.mode, "backend": state.backend})
+                return
+
+            await send_event(ws, sid, "session_started", {"mode": state.mode, "backend": state.backend})
+            if state.vla_loaded and state.vla_runtime:
+                ep = (state.vla_runtime.get("code_bundle") or {}).get("entrypoint", "vla")
+                await send_log(ws, f"[VLA] Pre-warming container `{state.vla_runtime.get('image_id')}` ({ep})…", session_id=sid)
+
+            async def warmup(target_sid: str) -> None:
+                await asyncio.sleep(1.5)
+                if state.session_id == target_sid and not state.latched:
+                    state.live = True
+                    await send_event(
+                        ws,
+                        target_sid,
+                        "policy_live",
+                        {"mode": state.mode, "vla_ready": state.vla_loaded, "active_control": "teleop"},
+                    )
+                    if state.vla_loaded:
+                        await send_log(ws, "[VLA] Weights loaded & ready on standby (64+7+7 → SONIC).", session_id=target_sid)
+
+            if warmup_task:
+                warmup_task.cancel()
+            warmup_task = asyncio.create_task(warmup(sid))
+            return
+
+        if not state.session_id or sid != state.session_id:
+            return
+
+        if mtype == "heartbeat":
+            state.last_hb_at = time.monotonic()
+            await send_json(
+                ws,
+                {
+                    "type": "heartbeat_ack",
+                    "session_id": sid,
+                    "seq": msg.get("seq", 0),
+                    "a_ts": msg.get("a_ts", time.time()),
+                    "b_ts": time.time(),
+                },
+            )
+        elif mtype == "switch_control":
+            target = str(msg.get("target") or "teleop")
+            prompt = str(msg.get("prompt") or "").strip()
+            if target == "teleop":
+                state.control_source = "teleop"
+                await send_event(ws, sid, "control_switched", {"active": "teleop", "prompt": ""})
+                await send_log(ws, "[SafetyProxy] Switched active control → teleop (SONIC gamepad).", session_id=sid)
+            elif target == "vla":
+                if state.latched:
+                    await send_event(ws, sid, "control_switch_rejected", {"reason": "estop_latched", "detail": "急停锁存中"})
+                elif not state.live:
+                    await send_event(ws, sid, "control_switch_rejected", {"reason": "not_live", "detail": "策略尚未就绪"})
+                elif not state.vla_loaded:
+                    await send_event(ws, sid, "control_switch_rejected", {"reason": "vla_not_loaded", "detail": "当前会话未挂载 VLA 策略包"})
+                elif math.hypot(state.vel[0], state.vel[1]) > 0.05:
+                    await send_event(ws, sid, "control_switch_rejected", {"reason": "not_standing", "detail": "请先松杆让机器人站稳后再切换 VLA"})
+                else:
+                    state.control_source = "vla"
+                    state.vla_prompt = prompt
+                    state.cmd_speed = 0.0
+                    await send_event(ws, sid, "control_switched", {"active": "vla", "prompt": prompt})
+                    await send_log(ws, f"[VLA] reset() OK | Active control → VLA | prompt=\"{prompt}\"", session_id=sid)
+        elif mtype == "teleop":
+            if not state.live or state.latched:
+                return
+            state.last_teleop_at = time.monotonic()
+            incoming_speed = max(0.0, min(0.8, float(msg.get("speed", 0.0))))
+            # 安全红线：VLA 接管期间，用户按住 RT 推杆立即夺回控制权
+            if state.control_source == "vla" and incoming_speed > 0.05:
+                state.control_source = "teleop"
+                await send_event(ws, sid, "control_switched", {"active": "teleop", "reason": "operator_override"})
+                await send_log(ws, "[SafetyProxy] Operator RT override detected → revoked VLA control!", session_id=sid, stream="stderr")
+            state.cmd_mode = int(msg.get("mode", 0))
+            state.cmd_movement = list(msg.get("movement", [0.0, 0.0, 0.0]))
+            state.cmd_facing = list(msg.get("facing", [1.0, 0.0, 0.0]))
+            state.cmd_speed = incoming_speed
+        elif mtype == "motion":
+            clip_id = msg.get("clip_id", "wave")
+            action = msg.get("action", "play")
+            blend_sec = float(msg.get("blend_sec", 0.5))
+            if action == "cancel":
+                if state.motion_active:
+                    state.motion_active = False
+                    await send_event(ws, sid, "motion_done", {"clip_id": clip_id, "status": "canceled"})
+            elif not state.live:
+                await send_event(ws, sid, "motion_rejected", {"clip_id": clip_id, "reason": "not_live"})
+            elif state.motion_active:
+                await send_event(ws, sid, "motion_rejected", {"clip_id": clip_id, "reason": "busy"})
+            elif math.hypot(state.vel[0], state.vel[1]) > 0.05:
+                await send_event(ws, sid, "motion_rejected", {"clip_id": clip_id, "reason": "not_standing"})
+            elif clip_id != "wave":
+                await send_event(ws, sid, "motion_rejected", {"clip_id": clip_id, "reason": "clip_not_found"})
+            else:
+                state.motion_active = True
+                state.motion_clip = clip_id
+                state.motion_blend = blend_sec
+                state.motion_duration = 2.5
+                state.motion_elapsed = 0.0
+                await send_event(
+                    ws,
+                    sid,
+                    "motion_started",
+                    {"clip_id": clip_id, "duration_sec": state.motion_duration},
+                )
+        elif mtype == "harness":
+            if state.backend != "sim":
+                await send_event(ws, sid, "harness_sim_only")
+            else:
+                state.harness_enabled = bool(msg.get("enabled", True))
+                await send_event(
+                    ws,
+                    sid,
+                    "harness_state",
+                    {"enabled": state.harness_enabled, "pelvis_z": state.pos[2]},
+                )
+        elif mtype == "arm_teleop":
+            if state.live and not state.latched and not state.motion_active:
+                if msg.get("reset"):
+                    state.arm_q = [0.0, 0.0, 0.0, 0.0]
+                    state.arm_ud = 0.0
+                    state.arm_lr = 0.0
+                else:
+                    state.arm_ud = max(-1.0, min(1.0, float(msg.get("elbow_ud", 0.0))))
+                    state.arm_lr = max(-1.0, min(1.0, float(msg.get("elbow_lr", 0.0))))
+                    state.last_arm_at = time.monotonic()
+        elif mtype == "reset":
+            if state.backend == "sim":
+                state.reset_pose()
+                await send_event(ws, sid, "harness_state", {"enabled": True, "pelvis_z": state.pos[2]})
+                await send_event(ws, sid, "sim_reset_done")
+        elif mtype == "stop":
+            state.live = False
+            state.motion_active = False
+            state.control_source = "teleop"
+            state.harness_enabled = True
+            state.vel = [0.0, 0.0, 0.0]
+            await send_event(ws, sid, "harness_state", {"enabled": True, "pelvis_z": state.pos[2]})
+            await send_event(ws, sid, "session_stopped", {"reason": "a_request"})
+            await send_event(ws, sid, "client_exit", {"rc": 0})
+        elif mtype == "estop":
+            state.latched = True
+            state.live = False
+            state.motion_active = False
+            state.control_source = "teleop"
+            state.harness_enabled = True
+            state.vel = [0.0, 0.0, 0.0]
+            await send_event(ws, sid, "harness_state", {"enabled": True, "pelvis_z": state.pos[2]})
+            await send_event(ws, sid, "safety_trip", {"detail": msg.get("reason", "user_click")})
+            await send_event(ws, sid, "session_stopped", {"reason": "a_estop"})
+            await send_event(ws, sid, "client_exit", {"rc": 1})
+
     try:
+        await process_message(first_msg)
         async for raw in ws:
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
                 continue
-
-            mtype = msg.get("type")
-            if mtype == "status":
-                await send_json(
-                    ws,
-                    {
-                        "type": "status",
-                        "session": (
-                            {
-                                "session_id": state.session_id,
-                                "mode": state.mode,
-                                "backend": state.backend,
-                                "live": state.live,
-                                "motion_active": state.motion_active,
-                            }
-                            if state.connected and state.session_id
-                            else None
-                        ),
-                        "latched": state.latched,
-                        "bridge_host": "127.0.0.1",
-                        "harness_enabled": state.harness_enabled if state.backend == "sim" else None,
-                        "available_clips": ["wave"],
-                    },
-                )
-                continue
-
-            sid = msg.get("session_id", "")
-            if mtype == "connect":
-                state.session_id = sid
-                state.mode = msg.get("mode", "teleop")
-                state.backend = msg.get("backend", "sim")
-                state.latched = False
-                state.connected = True
-                state.live = False
-                state.last_hb_at = time.monotonic()
-                state.last_teleop_at = time.monotonic()
-                if state.backend == "sim" and msg.get("reset_sim", True):
-                    state.reset_pose()
-                    await send_event(ws, sid, "harness_state", {"enabled": True, "pelvis_z": state.pos[2]})
-
-                if state.mode == "observe":
-                    state.live = True
-                    await send_event(ws, sid, "connected", {"mode": state.mode, "backend": state.backend})
-                    continue
-
-                await send_event(ws, sid, "session_started", {"mode": state.mode, "backend": state.backend})
-
-                async def warmup(target_sid: str) -> None:
-                    await asyncio.sleep(1.5)
-                    if state.session_id == target_sid and not state.latched:
-                        state.live = True
-                        await send_event(ws, target_sid, "policy_live", {"mode": state.mode})
-
-                if warmup_task:
-                    warmup_task.cancel()
-                warmup_task = asyncio.create_task(warmup(sid))
-                continue
-
-            if not state.session_id or sid != state.session_id:
-                continue
-
-            if mtype == "heartbeat":
-                state.last_hb_at = time.monotonic()
-                await send_json(
-                    ws,
-                    {
-                        "type": "heartbeat_ack",
-                        "session_id": sid,
-                        "seq": msg.get("seq", 0),
-                        "a_ts": msg.get("a_ts", time.time()),
-                        "b_ts": time.time(),
-                    },
-                )
-            elif mtype == "teleop":
-                if not state.live or state.latched:
-                    continue
-                state.last_teleop_at = time.monotonic()
-                state.cmd_mode = int(msg.get("mode", 0))
-                state.cmd_movement = list(msg.get("movement", [0.0, 0.0, 0.0]))
-                state.cmd_facing = list(msg.get("facing", [1.0, 0.0, 0.0]))
-                state.cmd_speed = max(0.0, min(0.8, float(msg.get("speed", 0.0))))
-            elif mtype == "motion":
-                clip_id = msg.get("clip_id", "wave")
-                action = msg.get("action", "play")
-                blend_sec = float(msg.get("blend_sec", 0.5))
-                if action == "cancel":
-                    if state.motion_active:
-                        state.motion_active = False
-                        await send_event(ws, sid, "motion_done", {"clip_id": clip_id, "status": "canceled"})
-                elif not state.live:
-                    await send_event(ws, sid, "motion_rejected", {"clip_id": clip_id, "reason": "not_live"})
-                elif state.motion_active:
-                    await send_event(ws, sid, "motion_rejected", {"clip_id": clip_id, "reason": "busy"})
-                elif math.hypot(state.vel[0], state.vel[1]) > 0.05:
-                    await send_event(ws, sid, "motion_rejected", {"clip_id": clip_id, "reason": "not_standing"})
-                elif clip_id != "wave":
-                    await send_event(ws, sid, "motion_rejected", {"clip_id": clip_id, "reason": "clip_not_found"})
-                else:
-                    state.motion_active = True
-                    state.motion_clip = clip_id
-                    state.motion_blend = blend_sec
-                    state.motion_duration = 2.5
-                    state.motion_elapsed = 0.0
-                    await send_event(
-                        ws,
-                        sid,
-                        "motion_started",
-                        {"clip_id": clip_id, "duration_sec": state.motion_duration},
-                    )
-            elif mtype == "harness":
-                if state.backend != "sim":
-                    await send_event(ws, sid, "harness_sim_only")
-                else:
-                    state.harness_enabled = bool(msg.get("enabled", True))
-                    await send_event(
-                        ws,
-                        sid,
-                        "harness_state",
-                        {"enabled": state.harness_enabled, "pelvis_z": state.pos[2]},
-                    )
-            elif mtype == "arm_teleop":
-                if state.live and not state.latched and not state.motion_active:
-                    if msg.get("reset"):
-                        state.arm_q = [0.0, 0.0, 0.0, 0.0]
-                        state.arm_ud = 0.0
-                        state.arm_lr = 0.0
-                    else:
-                        state.arm_ud = max(-1.0, min(1.0, float(msg.get("elbow_ud", 0.0))))
-                        state.arm_lr = max(-1.0, min(1.0, float(msg.get("elbow_lr", 0.0))))
-                        state.last_arm_at = time.monotonic()
-            elif mtype == "reset":
-                if state.backend == "sim":
-                    state.reset_pose()
-                    await send_event(ws, sid, "harness_state", {"enabled": True, "pelvis_z": state.pos[2]})
-                    await send_event(ws, sid, "sim_reset_done")
-            elif mtype == "stop":
-                state.live = False
-                state.motion_active = False
-                state.harness_enabled = True
-                state.vel = [0.0, 0.0, 0.0]
-                await send_event(ws, sid, "harness_state", {"enabled": True, "pelvis_z": state.pos[2]})
-                await send_event(ws, sid, "session_stopped", {"reason": "a_request"})
-                await send_event(ws, sid, "client_exit", {"rc": 0})
-            elif mtype == "estop":
-                state.latched = True
-                state.live = False
-                state.motion_active = False
-                state.harness_enabled = True
-                state.vel = [0.0, 0.0, 0.0]
-                await send_event(ws, sid, "harness_state", {"enabled": True, "pelvis_z": state.pos[2]})
-                await send_event(ws, sid, "safety_trip", {"detail": msg.get("reason", "user_click")})
-                await send_event(ws, sid, "session_stopped", {"reason": "a_estop"})
-                await send_event(ws, sid, "client_exit", {"rc": 1})
+            await process_message(msg)
     except websockets.ConnectionClosed:
         pass
     finally:

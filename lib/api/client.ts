@@ -17,6 +17,50 @@ function getBackendPort(): string {
   return process.env.NEXT_PUBLIC_A_PORT?.trim() || "8000";
 }
 
+export function readCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const prefix = `${encodeURIComponent(name)}=`;
+  const parts = document.cookie.split(";");
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      try {
+        return decodeURIComponent(trimmed.slice(prefix.length));
+      } catch {
+        return trimmed.slice(prefix.length);
+      }
+    }
+  }
+  return null;
+}
+
+export function getAuthToken(): string | null {
+  return readCookie("telehub_token");
+}
+
+export function getClientUsername(): string | null {
+  return readCookie("telehub_session");
+}
+
+export function getClientRole(): string | null {
+  return readCookie("telehub_role");
+}
+
+export function appendAuthTokenToWsUrl(rawUrl: string): string {
+  const token = getAuthToken();
+  if (!token) return rawUrl;
+  try {
+    const u = new URL(rawUrl);
+    if (!u.searchParams.has("token")) {
+      u.searchParams.set("token", token);
+    }
+    return u.toString();
+  } catch {
+    const sep = rawUrl.includes("?") ? "&" : "?";
+    return `${rawUrl}${sep}token=${encodeURIComponent(token)}`;
+  }
+}
+
 export function getHttpBase(): string {
   const configured = process.env.NEXT_PUBLIC_A_HTTP?.trim();
   if (configured) return configured.replace(/\/$/, "");
@@ -42,12 +86,25 @@ export function getWsBase(): string {
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${getHttpBase()}${path}`;
+  const token = getAuthToken();
+  const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
+  const headers: Record<string, string> = {};
+  if (!isFormData) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  if (init?.headers) {
+    const extra = new Headers(init.headers);
+    extra.forEach((v, k) => {
+      headers[k] = v;
+    });
+  }
+
   const res = await fetch(url, {
     ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
+    headers,
   });
   if (!res.ok) {
     let body: { code?: string; message?: string; details?: unknown; detail?: unknown } = {};

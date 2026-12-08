@@ -127,10 +127,10 @@ export default function EstopButton() {
                 }}
               >
                 {estop.state === "resetting"
-                  ? "等待服务端确认…"
+                  ? "正在复位并重新建连…"
                   : estop.state === "hardware_tripped"
                     ? "请先解除现场硬件急停"
-                    : "长按 1.5 秒请求复位"}
+                    : "长按 1.5 秒复位并继续"}
                 <span className="bar">
                   <i style={{ width: `${progress * 100}%` }} />
                 </span>

@@ -1,0 +1,97 @@
+import asyncio
+import json
+import time
+from typing import Any, Optional
+
+from pydantic import BaseModel
+import websockets
+
+from .config import settings
+
+
+class EdgeReadiness(BaseModel):
+    b_online: bool = False
+    sim_stack_ready: bool = False
+    ready: bool = False
+    latched: bool = False
+    bridge_host: Optional[str] = None
+    harness_enabled: Optional[bool] = None
+    arm_teleop_supported: bool = False
+    available_clips: list[str] = []
+    active_session: Optional[dict[str, Any]] = None
+    checked_at: float = 0.0
+    error: Optional[str] = None
+
+
+async def probe_edge_b(ws_url: Optional[str] = None, timeout_s: float = 1.5) -> EdgeReadiness:
+    """
+    主动探测边缘节点 B（edge-executor WS :8765/control）：
+    发送 {"type": "status"}，判断 B 服务、仿真栈与急停锁存是否就绪。
+    """
+    now = time.time()
+    url = ws_url or settings.edge_b_control_url
+    try:
+        async with websockets.connect(url, open_timeout=timeout_s, close_timeout=0.5) as ws:
+            await ws.send(json.dumps({"type": "status"}))
+            deadline = time.monotonic() + timeout_s
+            while True:
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), deadline - time.monotonic())
+                except asyncio.TimeoutError:
+                    return EdgeReadiness(b_online=True, checked_at=now, error="等待 B 端 status 响应超时")
+                msg = json.loads(raw) if isinstance(raw, str) else {}
+                if msg.get("type") == "status" or (
+                    msg.get("type") == "event" and msg.get("event") == "busy"
+                ):
+                    break
+
+            if msg.get("type") == "status":
+                latched = bool(msg.get("latched", False))
+                session = msg.get("session")
+                harness_enabled = msg.get("harness_enabled")
+                bridge_host = msg.get("bridge_host")
+                clips = msg.get("available_clips")
+                available_clips = clips if isinstance(clips, list) else []
+                arm_supported = bool(msg.get("arm_teleop_supported", False))
+                sim_stack_ready = (not latched) and (
+                    harness_enabled is not None
+                    or session is None
+                    or (isinstance(session, dict) and session.get("backend") == "sim")
+                )
+                return EdgeReadiness(
+                    b_online=True,
+                    sim_stack_ready=sim_stack_ready,
+                    ready=(not latched) and sim_stack_ready,
+                    latched=latched,
+                    bridge_host=str(bridge_host) if bridge_host else None,
+                    harness_enabled=harness_enabled if isinstance(harness_enabled, bool) else None,
+                    arm_teleop_supported=arm_supported,
+                    available_clips=[str(c) for c in available_clips],
+                    active_session=session if isinstance(session, dict) else None,
+                    checked_at=now,
+                    error="B 端处于急停锁存状态，请先复位" if latched else None,
+                )
+
+            # The other accepted reply is the exclusive-control busy event.
+            data = msg.get("data") or {}
+            latched = bool(data.get("latched", False))
+            return EdgeReadiness(
+                b_online=True,
+                sim_stack_ready=not latched,
+                ready=False,
+                latched=latched,
+                active_session={
+                    "session_id": data.get("holder_session_id"),
+                    "holder_remote": data.get("holder_remote"),
+                },
+                checked_at=now,
+                error=f"B 端当前被其他连接占用 ({data.get('holder_session_id') or 'busy'})",
+            )
+    except Exception as exc:
+        return EdgeReadiness(
+            b_online=False,
+            sim_stack_ready=False,
+            ready=False,
+            checked_at=now,
+            error=f"无法连接 B 端 ({url}): {exc}",
+        )

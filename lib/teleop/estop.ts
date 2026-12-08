@@ -8,9 +8,14 @@ type RestEstopFallback = (sessionId: string) => Promise<{
 }>;
 
 let restFallback: RestEstopFallback | null = null;
+let reconnectHandler: (() => Promise<boolean>) | null = null;
 
 export function registerEstopFallback(fn: RestEstopFallback) {
   restFallback = fn;
+}
+
+export function registerEstopReconnect(fn: (() => Promise<boolean>) | null) {
+  reconnectHandler = fn;
 }
 
 export async function triggerEstop(source: EstopMsg["payload"]["source"]): Promise<void> {
@@ -90,6 +95,42 @@ export async function resetEstop(): Promise<boolean> {
   }
 
   try {
+    // 云仿真（sim）：B 端 estop 锁存必须通过「释放旧租约 + 新 session_id 重连」自动解锁并恢复可操作
+    if (transport.backend === "sim") {
+      if (reconnectHandler) {
+        const ok = await reconnectHandler();
+        if (ok) {
+          teleop.requireReArm(true);
+          teleop.log("info", "A", "仿真急停已复位，正在用新 session_id 重新拉起仿真策略…");
+          return true;
+        }
+      }
+      teleop.set({
+        estop: { ...teleop.get().estop, state: "latched", resetError: "重连仿真会话失败，请点下方退出后重试" },
+      });
+      return false;
+    }
+
+    // 真机（real）：先尝试发送 reset_estop，成功后再用新 session_id 重连
+    if (transport.backend === "real") {
+      const ack = await transport.resetEstop();
+      if (ack.ok && reconnectHandler) {
+        const ok = await reconnectHandler();
+        if (ok) {
+          teleop.requireReArm(true);
+          teleop.log("info", "A", "真机急停已复位并重新建连，请等待 wait_confirm 现场确认");
+          return true;
+        }
+      }
+      const reason =
+        (ack.code && ERROR_TEXT[ack.code as ErrorCode]) || ack.code || "真机急停复位失败";
+      teleop.set({
+        estop: { ...teleop.get().estop, state: "latched", resetError: reason },
+      });
+      teleop.log("error", "A", `真机急停复位失败：${reason}`);
+      return false;
+    }
+
     const ack = await transport.resetEstop();
     if (ack.ok) {
       teleop.requireReArm(true);

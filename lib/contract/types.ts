@@ -2,7 +2,8 @@ export const CONTRACT_VERSION = 2;
 
 export type Backend = "wasm" | "sim" | "real";
 export type SessionMode = "observe" | "auto" | "teleop";
-export type Role = "admin" | "operator" | "viewer";
+export type Role = "admin" | "developer" | "operator" | "viewer";
+export type StationOpsStatus = "READY" | "IN_USE" | "PENDING_RESET" | "CHARGING" | "OFFLINE";
 
 export type SessionState =
   | "requested"
@@ -17,7 +18,9 @@ export type SessionState =
   | "ended"
   | "failed";
 
-export type LocoMode = 0 | 1 | 2; // 0=站立, 1=慢走(0.1-0.8m/s), 2=走(0.8-2.5m/s)
+export type LocoMode = number; // v1.5: SONIC LocomotionModeId (0..26); safe 档白名单 0,1,2,4
+export type TeleopProfile = "safe" | "full";
+export type UpperBodyPose = "relaxed" | "default";
 export type LocoFsm = "zero_torque" | "damp" | "stand" | "walk" | "sit";
 export type EstopState = "normal" | "sending" | "latched" | "resetting" | "hardware_tripped";
 export type LinkHealth = "ok" | "degraded" | "down" | "unknown";
@@ -124,6 +127,7 @@ export type CameraSpec = {
   height: number;
   fps: number;
   alwaysOn?: boolean;
+  whepUrl?: string | null;
 };
 
 export type LocoLimits = { vx: number; vy: number; wz: number; ax: number; awz: number; maxSpeed?: number };
@@ -201,26 +205,49 @@ export type TeleopStatePayload = {
   };
   links: { a_b?: { rttMs: number }; b_c?: { rttMs: number; loss: number } };
   robot?: { battery: number; tempMaxC: number; hardwareEstop: boolean };
+  /** v1.4: 门禁与跟踪安全指标 */
+  tele?: { track_err: number; track_j: number; rej: number; age_ms: number };
+  /** v1.4: 控制阶段 */
+  phase?: string | null;
 };
 
 export type StateMsg = Envelope<"teleop.state", TeleopStatePayload>;
 
-/** v1.2 B→A 统一事件（经 A 转发） */
+/** v1.5 B→A 统一事件（经 A 转发） */
 export type EdgeEventName =
   | "connected"
   | "session_started"
   | "policy_live"
   | "sim_reset_done"
+  | "sim_stack_stopped"
   | "harness_state"
   | "harness_sim_only"
   | "harness_failed"
   | "motion_started"
   | "motion_done"
   | "motion_rejected"
+  | "arm_teleop_started"
+  | "arm_teleop_rejected"
+  | "arm_teleop_sim_only"
+  | "teleop_mode_rejected"
+  | "ramp_start"
+  | "wait_confirm"
+  | "ramp_confirmed"
+  | "ramp_confirm_rejected"
+  | "ready_gate"
+  | "need_estop_reset"
+  | "estop_reset_done"
+  | "real_not_enabled"
+  | "bridge_unreachable"
+  | "control_switched"
+  | "control_switch_rejected"
+  | "vla_timeout"
+  | "vla_exit"
   | "safety_trip"
   | "session_stopped"
   | "client_exit"
   | "busy"
+  | "video_busy"
   | "session_exists"
   | "bad_mode"
   | "bad_backend"
@@ -276,18 +303,68 @@ export type ServerMsg =
   | ErrorMsg;
 
 // ---------- 管理面资源 ----------
+export type StationReadiness = {
+  bOnline: boolean;
+  simStackReady: boolean;
+  ready: boolean;
+  latched: boolean;
+  bridgeHost?: string | null;
+  harnessEnabled?: boolean | null;
+  armTeleopSupported?: boolean;
+  availableClips?: string[];
+  activeBackend?: Backend | string | null;
+  checkedAt?: number;
+  error?: string | null;
+};
+
+export type StationAllocation = {
+  holder: string | null;
+  allocatedAt: number | null;
+  lastActivityAt?: number | null;
+  idleTimeoutSec?: number;
+  simVerified: boolean;
+  simVerifiedAt: number | null;
+};
+
+export type SimSessionInfo = {
+  session_id: string;
+  user_id: number;
+  username: string;
+  robot_model: string;
+  edge_b_host: string;
+  tier: "light" | "heavy";
+  status: string;
+  policy_artifact_id?: number | null;
+  scene_artifact_id?: number | null;
+  created_at: number;
+};
+
+export type SimPoolSummary = {
+  edge_b_host: string;
+  light_active: number;
+  light_max: number;
+  heavy_active: number;
+  heavy_max: number;
+  sessions: SimSessionInfo[];
+};
+
 export type Station = {
   id: string;
+  name?: string;
   robotModel: string;
   scene: string;
   location: string;
   status: "idle" | "busy" | "offline" | "maintenance";
+  opsStatus?: StationOpsStatus;
   holder: string | null;
   queue: number;
   etaS?: number;
   host?: string; // Orin IP (real)
+  edgeBHost?: string;
   panorama: CameraSpec;
-  robot: { online: boolean; battery?: number; fsm?: LocoFsm };
+  robot: { online: boolean; battery?: number; fsm?: LocoFsm | string | null };
+  readiness?: StationReadiness;
+  allocation?: StationAllocation;
 };
 
 export type Session = {

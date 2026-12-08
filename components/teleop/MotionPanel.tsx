@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { teleop, useTeleop } from "@/lib/teleop/store";
 
 const CLIP_LABELS: Record<string, string> = {
+  kit_wave_gentle: "平稳挥手 (4.98s)",
+  kit_wave_high: "高举挥手 (3.88s)",
   wave: "挥手 (wave)",
 };
 
@@ -57,7 +59,7 @@ export default function MotionPanel({ readOnly = false }: { readOnly?: boolean }
         上肢数采回放 (motion)
         <span className="sp">
           <span className="mono" style={{ fontSize: 9.5, color: "#a9b4ad" }}>
-            快捷键 B · 0.5s 平滑插值
+            快捷键 RT+A · B 软停 · 0.5s 插值
           </span>
         </span>
       </div>
@@ -88,20 +90,26 @@ export default function MotionPanel({ readOnly = false }: { readOnly?: boolean }
           </div>
         ) : (
           <div>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              {motion.availableClips.map((clip) => (
-                <button
-                  key={clip}
-                  type="button"
-                  className="btn primary"
-                  style={{ flex: 1 }}
-                  disabled={!canPlay}
-                  onClick={() => playClip(clip)}
-                >
-                  {CLIP_LABELS[clip] ?? clip}
-                </button>
-              ))}
-            </div>
+            {motion.availableClips.length === 0 ? (
+              <p className="prepare-note">
+                当前 B 端未挂载动作资产（available_clips 为空）。
+              </p>
+            ) : (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {motion.availableClips.map((clip) => (
+                  <button
+                    key={clip}
+                    type="button"
+                    className="btn primary"
+                    style={{ flex: 1 }}
+                    disabled={!canPlay}
+                    onClick={() => playClip(clip)}
+                  >
+                    {CLIP_LABELS[clip] ?? clip}
+                  </button>
+                ))}
+              </div>
+            )}
             {!store.policyLive ? (
               <p className="prepare-note" style={{ marginTop: 6 }}>
                 等待策略就绪（policy_live）后可触发。

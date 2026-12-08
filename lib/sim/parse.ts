@@ -1,4 +1,4 @@
-import { unzipSync } from "fflate";
+import { isTarGzName, isZipName, unpackArchiveFile } from "@/lib/wasm-sim/archive";
 import type { AssetFile } from "./engine";
 
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -16,7 +16,7 @@ function checkExternalRefs(text: string, files: AssetFile[]) {
   if (missing.length > 0) {
     throw new Error(
       `缺少文件：${missing.slice(0, 3).join("、")}。` +
-        "该 MJCF 引用了外部网格/贴图，请把 XML 与 assets/ 一起压缩成 zip 再上传。",
+        "该 MJCF 引用了外部网格/贴图，请把 XML 与 assets/ 一起压缩成 .zip / .tar.gz 再上传。",
     );
   }
 }
@@ -40,9 +40,8 @@ export async function parseSimFile(file: File): Promise<ParsedAsset> {
     };
   }
 
-  if (lower.endsWith(".zip")) {
-    const buffer = new Uint8Array(await file.arrayBuffer());
-    const entries = unzipSync(buffer);
+  if (isZipName(lower) || isTarGzName(lower)) {
+    const entries = await unpackArchiveFile(file);
     const files: AssetFile[] = [];
     for (const [path, data] of Object.entries(entries)) {
       if (path.endsWith("/") || data.length === 0) continue;
@@ -68,5 +67,5 @@ export async function parseSimFile(file: File): Promise<ParsedAsset> {
     return { entry: valid[0].path, files };
   }
 
-  throw new Error("仅支持 .xml 或 .zip（MJCF + 网格）");
+  throw new Error("仅支持 .xml、.zip、.mjz、.tar.gz 或 .tgz（MJCF + 网格）");
 }

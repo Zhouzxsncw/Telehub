@@ -21,3 +21,22 @@ for (const file of ["mujoco.wasm", "mujoco.js"]) {
     console.log(`[copy-mujoco] copied ${file} to public/mujoco`);
   }
 }
+
+const ortPkgDir = join(root, "node_modules", "onnxruntime-web", "dist");
+const ortDestDir = join(root, "public", "ort");
+if (existsSync(ortPkgDir)) {
+  mkdirSync(ortDestDir, { recursive: true });
+  for (const file of [
+    "ort.wasm.min.mjs",
+    "ort-wasm-simd-threaded.mjs",
+    "ort-wasm-simd-threaded.wasm",
+  ]) {
+    const src = join(ortPkgDir, file);
+    if (!existsSync(src)) continue;
+    const dest = join(ortDestDir, file);
+    if (!existsSync(dest) || statSync(dest).size !== statSync(src).size) {
+      copyFileSync(src, dest);
+      console.log(`[copy-mujoco] copied ${file} to public/ort`);
+    }
+  }
+}
