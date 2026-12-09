@@ -46,32 +46,47 @@ ROBOT_MODELS = [
     },
 ]
 
+DEFAULT_BASE_IMAGE_ID = "mvp/g1-dev-base:1.0"
+
 BASE_IMAGES = [
     {
-        "id": "tongrobot/base:py310-torch2.4-cu121",
-        "label": "PyTorch 2.4 + CUDA 12.1 (VLA 推荐)",
-        "tier": "heavy",
-        "python": "3.10",
-        "packages": ["torch==2.4.1", "safetensors", "transformers", "numpy", "opencv-python-headless"],
-        "description": "适合 .pt / .safetensors 大模型 VLA（GR00T / OpenVLA / Diffusion Policy）。",
-    },
-    {
-        "id": "tongrobot/base:onnx-trt",
-        "label": "ONNX Runtime GPU + TensorRT (轻量高频)",
+        "id": "mvp/g1-dev-base:1.0",
+        "label": "G1 开发者基础镜像 (1.03 GB · CPU-only · 路线 2 构建底座)",
         "tier": "light",
-        "python": "3.10",
-        "packages": ["onnxruntime-gpu", "tensorrt", "numpy"],
-        "description": "适合 .onnx 轻量 VLA 或自定义 50Hz 全身 WBC 策略，显存占用低、支持多并发。",
+        "role": "route2_base",
+        "selectable": True,
+        "size": "1.03 GB",
+        "python": "3.11",
+        "packages": [
+            "python==3.11",
+            "mujoco",
+            "pyzmq",
+            "tongrobot SDK",
+            "unitree_sdk2py",
+            "pyyaml",
+            "websockets",
+        ],
+        "description": "路线 2 官方唯一开发与构建基座（CPU-only，无真机链路）。内置 MuJoCo 物理仿真与 TongRobot 桥/SDK，不含 torch / onnxruntime / opencv；用户基于此镜像在云端开发容器内自行 pip install 适配自己代码的依赖并冻结发布。",
     },
     {
-        "id": "tongrobot/base:groot-sonic-v1.1",
-        "label": "GR00T-WholeBodyControl + SONIC v1.1",
+        "id": "mvp/b-edge:sonic-v1.2",
+        "label": "B 端完整遥操镜像 (39 GB · GPU · 路线 1 常驻专用)",
         "tier": "heavy",
-        "python": "3.10",
-        "packages": ["gear-sonic", "torch==2.4.1", "safetensors", "mujoco"],
-        "description": "与平台 SONIC 控制层同源的预装镜像，适合基于 GR00T-WBC 的二次开发策略。",
+        "role": "route1_teleop",
+        "selectable": False,
+        "size": "39 GB",
+        "python": "3.11",
+        "packages": [
+            "SONIC WBC",
+            "MuJoCo Sim",
+            "TongRobot Bridge",
+            "Orin Real Link",
+            "TensorRT",
+        ],
+        "description": "路线 1 系统托管常驻镜像：专用于官方 SONIC 仿真与物理真机遥操体验（不含用户 VLA，禁止用户自定义代码直接写入，确保真机遥操链路随时纯净稳定）。",
     },
 ]
 
 ROBOT_MODEL_IDS = {r["id"] for r in ROBOT_MODELS}
 BASE_IMAGE_IDS = {img["id"] for img in BASE_IMAGES}
+SELECTABLE_BASE_IMAGE_IDS = {img["id"] for img in BASE_IMAGES if img.get("selectable", True)}

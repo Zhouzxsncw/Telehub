@@ -27,7 +27,7 @@
                                           ├── /ws/control        ──(有线透传/注参)──▶ [边缘节点 B (:8765/control)]
                                           ├── /ws/video          ──(有线透传)───────▶ [边缘节点 B (:8765/video)]
                                           ├── /ws/validations/*  ──(A↔B validate)───▶ [边缘节点 B (:8765/control)]
-                                          ├── /dev-proxy/{id}/*  ──(JWT 鉴权反代)───▶ [边缘节点 B (Dev code-server :1808x)]
+                                          ├── /dev-env/{id}/*    ──(Nginx/流式反代)─▶ [边缘节点 B 单网关 (:8770) ─▶ telehub-dev-net 容器 :8080]
                                           ├── Watchdog/Supervisor──(HTTP :5561)─────▶ [边缘节点 B (:5561)]
                                           └── 全景摄像头 S ────────(直连 A)──────────▶ [MediaMTX WHEP]
                                                                                            │
@@ -42,7 +42,7 @@
    - `cam` 取值：`camera_4`（第一人称，`sim` 虚拟相机 / `real` 头部相机，缺省默认）、`camera_third`（第三视角，**仅 `sim` 有源**）。
    - 每路相机独立建立 WS 连接；同一 `cam` 同时仅允许 1 个连接（重复连入收 `video_busy` 后断开），不同 `cam` 互不影响。
    - 降级兼容：若暂未拆 `/video`，可在 `/control` 发 `{"type":"video","session_id":"...","ts":...,"jpeg_b64":"..."}`（限 `≤ 640×360`、画质 `60–70%`、队列深度 `1` 丢旧帧，严禁阻塞心跳）。
-3. **云端开发容器 IDE 通道（v2.1）**：B 端启动 Dev Container 后映射容器内 `code-server`（8080）至宿主机动态端口 `ide_port`（如 `18081+`）。浏览器**绝不直连 B 端端口**，统一通过 A 端 `/dev-proxy/{container_id}/*`（HTTP + WS 双向反向代理，校验 JWT Cookie / Bearer Token 及容器归属权）访问。
+3. **云端开发容器 IDE 通道（方案 B 单网关 `:8770`，支持 20 GB+ 零拷贝流式上传）**：所有用户容器运行在 B 端 `telehub-dev-net` 内网，**不暴露宿主机随机端口**；浏览器统一经 A 端 `/dev-env/{container_id}/*`（Nginx `auth_request` `/api/dev-containers/_auth` 或 FastAPI 全流式反代，校验 JWT 与容器归属权并注入 `X-TeleHub-Dev-Token`）转发至 B 端单一网关 `:8770/dev-env/{container_id}/*`。
 4. **运维与看门狗通道**：`http://<B_IP>:5561` — 详见 [B_SUPERVISOR_CONTRACT.md](./B_SUPERVISOR_CONTRACT.md)（`/heartbeat`、`/service/status`、`/service/restart`）。
 
 ### 0.2 协议透传与双层并发原则
@@ -54,13 +54,12 @@
 - **单实例互斥（B 端）**：单套真机/执行器同一时刻仅服务 1 个活跃 `/control` 遥操/评测会话；重复连接收到 `event(busy){holder_session_id, holder_remote, latched}` 后被断开。`validate` 与 `dev_*` 控制指令可由 B 端独立协程/容器调度处理。
 - **时钟与 RTT**：所有 `ts` 为 Unix 秒（float），不强依赖两端时钟同步；RTT 统一由 `heartbeat.a_ts` ↔ `heartbeat_ack` 计算（`now - a_ts`）。浏览器端必须在 **Web Worker** 中以 **5 Hz（200 ms）** 驱动心跳，防止切后台定时器节流导致误断连。
 
-### 0.3 平台预置基础镜像（v2.0 / v2.1，B 端需提前 pull / build）
+### 0.3 B 端实际内置镜像（共 2 套，路线 1 与路线 2 严格解耦）
 
-| `image_id` | 适用场景 | 预装环境（v2.1 统一预装 `code-server`） |
+| `image_id` | 体积 / 算力 | 定位与环境说明 |
 | :--- | :--- | :--- |
-| `tongrobot/base:py310-torch2.4-cu121` | PyTorch / Safetensors VLA（GR00T、OpenVLA、Diffusion Policy 等） | Python 3.10 + PyTorch 2.4 + CUDA 12.1 + safetensors + transformers + numpy + `code-server` |
-| `tongrobot/base:onnx-trt` | 高频 ONNX / TensorRT WBC 或轻量 VLA | Python 3.10 + onnxruntime-gpu + TensorRT + numpy + `code-server` |
-| `tongrobot/base:groot-sonic-v1.1` | 基于 GR00T-WholeBodyControl 二开 | GR00T-WBC 运行时 + SONIC 接口库 + `code-server` |
+| `mvp/g1-dev-base:1.0` | 1.03 GB · CPU-only | **路线 2 官方唯一基础镜像**：Python 3.11 + MuJoCo + TongRobot 桥/仿真 + `tongrobot` SDK + `unitree_sdk2py`（不含 `torch`/`onnxruntime`/`opencv`/真机链路）。用户基于此镜像在云端开发容器内自行构建适配自己代码的依赖环境，再经 `dev_freeze` 产出只读 `frozen_image_id`。 |
+| `mvp/b-edge:sonic-v1.2` | 39 GB · GPU | **路线 1 常驻遥操专用镜像（系统托管，禁止路线 2 写入）**：内置完整 SONIC WBC + MuJoCo + 真机 Orin 桥，仅用于默认仿真/真机遥操体验，不含用户 VLA。 |
 
 > **`code-server` 启动约定**：`--bind-addr 0.0.0.0:8080 --auth none --disable-telemetry --disable-workspace-trust /workspace`（认证由 A 端 `/dev-proxy/{container_id}/*` 统一把关）；初始化 `/workspace` 时若缺失，自动拷贝 `tongrobot_vla_sdk.py` 与 `manifest.example.yaml`。
 
@@ -78,8 +77,10 @@
 | A → B | `/control` | `motion` | 事件 | 上肢轨迹回放 `play`/`cancel`（`kit_wave_gentle` / `kit_wave_high`） | v1.2 / **v1.5** |
 | A → B | `/control` | `switch_control` | 事件 | 会话内热切换控制权（`teleop` ↔ `vla`，支持语言 `prompt`） | **v2.0** |
 | A → B | `/control` | `validate` | 事件 | 触发 `--network=none` 无头 MuJoCo 冒烟验签 | **v2.0 / v2.1** |
-| A → B | `/control` | `dev_start` | 事件 | 创建或唤醒用户云端开发容器（`code-server`） | **v2.1** |
-| A → B | `/control` | `dev_stop` | 事件 | 休眠（保留卷）或彻底销毁开发容器 | **v2.1** |
+| A → B | `/control` | `dev_start` | 事件 | 创建或唤醒用户云端开发容器（`telehub-dev-net`，CPU-only） | **v2.1** |
+| A → B | `/control` | `dev_stop` | 事件 | 休眠开发容器（`docker stop`，保留 100 GB `/workspace` 卷） | **v2.1** |
+| A → B | `/control` | `dev_destroy` | 事件 | 彻底销毁开发容器与 `/workspace` 持久卷（幂等） | **v2.1** |
+| A → B | `/control` | `dev_list` | 周期 | 5 分钟及启动时查询所有 `telehub.managed=true` 容器做孤儿对账与磁盘同步 | **v2.1** |
 | A → B | `/control` | `dev_freeze` | 事件 | 冻结 `/workspace` 为不可变快照（`.tar.gz` + `SHA256` + 可选 `frozen_image_id`） | **v2.1** |
 | A → B | `/control` | `ramp_confirm` | 事件 | 仅 `real`：`phase=="wait_confirm"` 时人工现场确认进入 RL | v1.4 |
 | A → B | `/control` | `reset_estop` | 事件 | 仅 `real`：人工确认后复位桥急停锁存 | v1.4 |
@@ -241,7 +242,7 @@
   "type": "validate",
   "job_id": "val_20261208_abc123",
   "robot_model": "g1_dex3",
-  "image_id": "tongrobot/base:py310-torch2.4-cu121",
+  "image_id": "mvp/g1-dev-base:1.0",
   "policy_mode": "vla_with_sonic",
   "code_bundle": {
     "url": "http://10.151.43.59:8000/files/policies/<sha256>.tar.gz",
@@ -260,35 +261,42 @@
   4. 检查依赖导入、动作维度（`64 + 7 + 7` 或 WBC 29 轴）、无 `NaN/Inf`、平均单步耗时 ≤ 200 ms、物理无发散/穿模；
   5. 推送终态 `event(validation_report)`（`data: { passed, steps_completed, avg_step_ms, p95_step_ms, error_stage, detail }`）。A 端单任务超时 180 s。
 
-### 2.9 云端开发容器生命周期指令（v2.1）
+### 2.9 云端开发容器生命周期与对账指令（v2.1 方案 B 单网关）
 
-1. **`dev_start`（创建或唤醒开发容器）**：
+1. **`dev_start`（创建或唤醒开发容器，默认 CPU-only）**：
 ```json
 {
   "type": "dev_start",
   "container_id": "dev_u2_a1b2c3",
   "user_id": 2,
   "username": "dev1",
-  "image_id": "tongrobot/base:py310-torch2.4-cu121",
+  "image_id": "mvp/g1-dev-base:1.0",
   "robot_model": "g1_dex3",
-  "gpu_enabled": false
+  "gpu_enabled": false,
+  "access_token": "<32-hex-random-token>"
 }
 ```
-- B 端响应 `event(dev_ready)`（`data: { container_id, ide_port, volume_path }`）或 `event(dev_error)`（`data: { container_id, detail }`）。
+- B 端在 `telehub-dev-net` 中拉起容器（`--cpus=2.0 --memory=8g --pids-limit=256 --security-opt=no-new-privileges:true --label telehub.managed=true`），响应 `event(dev_ready)`（`data: { container_id, route_path: "/dev-env/<id>/", access_token, disk_used_mb, volume_path }`）或 `event(dev_error)`。
 
-2. **`dev_stop`（休眠或销毁开发容器）**：
+2. **`dev_stop`（休眠容器，保留 100 GB `/workspace` 卷）**：
 ```json
-{
-  "type": "dev_stop",
-  "container_id": "dev_u2_a1b2c3",
-  "destroy_volume": false
-}
+{ "type": "dev_stop", "container_id": "dev_u2_a1b2c3" }
 ```
-- `destroy_volume = false`：`docker stop` 释放算力并保留持久卷（Platform A 30 分钟空闲自动巡检触发）；
-- `destroy_volume = true`：`docker rm -f` 并清理持久卷目录。
-- B 端响应 `event(dev_stopped)`（`data: { container_id, destroyed }`）。
+- 执行 `docker stop` 释放 CPU/内存与运行名额，保留持久卷（Platform A 30 分钟空闲自动触发）；回 `event(dev_stopped)`。
 
-3. **`dev_freeze`（冻结 `/workspace` 为不可变快照）**：
+3. **`dev_destroy`（彻底销毁容器与持久卷）**：
+```json
+{ "type": "dev_destroy", "container_id": "dev_u2_a1b2c3" }
+```
+- 幂等执行 `docker rm -f` + 删除 `/data/telehub/workspaces/<id>`（用户确认销毁、7 天僵尸 TTL 到期或孤儿对账强清触发）；回 `event(dev_destroyed)`。
+
+4. **`dev_list`（孤儿对账与磁盘占用同步）**：
+```json
+{ "type": "dev_list" }
+```
+- B 端返回 `event(dev_list_resp)`（`data: { containers: [{ container_id, status, disk_used_mb }] }`），Platform A 启动时与每 5 分钟自动清理孤儿容器并修正状态与 `disk_used_mb`。
+
+5. **`dev_freeze`（冻结 `/workspace` 为不可变快照）**：
 ```json
 {
   "type": "dev_freeze",
@@ -416,7 +424,7 @@
 | `validation_report` | `passed`, `steps_completed`, `avg_step_ms`, `p95_step_ms`, `error_stage`, `detail` | 冒烟验签终态报告（带顶层 `job_id`） | **v2.0** |
 | `control_switched` / `control_switch_rejected` | `active`, `prompt?` / `reason`, `detail?` | 会话内 `teleop` ↔ `vla` 热切换结果 | **v2.0** |
 | `vla_timeout` / `vla_exit` | `detail?`, `rc?` | VLA 超时（> 500 ms）或异常退出，自动切回 `teleop` 站稳 | **v2.0** |
-| `dev_ready` / `dev_stopped` / `dev_frozen` / `dev_error` | `container_id`, `ide_port?`, `volume_path?`, `destroyed?`, `sha256?`, `frozen_image_id?`, `bundle_url?`, `detail?` | 云端开发容器启动、停机/销毁、不可变冻结与错误通知 | **v2.1** |
+| `dev_ready` / `dev_stopped` / `dev_destroyed` / `dev_list_resp` / `dev_frozen` / `dev_error` | `container_id`, `route_path?`, `access_token?`, `disk_used_mb?`, `containers?`, `destroyed?`, `sha256?`, `frozen_image_id?`, `bundle_url?`, `detail?` | 云端开发容器启动、休眠、销毁、孤儿对账、不可变冻结与错误通知 | **v2.1** |
 | `safety_trip` | `detail` | 倾斜/关节超限/速度超限/`estop` 跳闸（锁存） | v1.2 |
 | `session_stopped` | `reason` (`a_request` \| `a_estop` \| `a_heartbeat_timeout` \| `a_link_lost`) | 会话停止通知 | v1.2 |
 | `client_exit` | `rc` | 客户端子进程退出 | v1.2 |

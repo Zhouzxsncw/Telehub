@@ -24,7 +24,13 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 
 from ..auth import AuthUser, get_current_user, get_optional_user, require_non_viewer
-from ..catalog import BASE_IMAGE_IDS, BASE_IMAGES, ROBOT_MODEL_IDS, ROBOT_MODELS
+from ..catalog import (
+    BASE_IMAGES,
+    DEFAULT_BASE_IMAGE_ID,
+    ROBOT_MODEL_IDS,
+    ROBOT_MODELS,
+    SELECTABLE_BASE_IMAGE_IDS,
+)
 from ..config import settings
 from ..db import SessionLocal
 from ..models import PolicyArtifact, PolicyMode, SceneArtifact, User, UserRole, utcnow
@@ -222,7 +228,7 @@ async def upload_policy(
     name: str = Form(...),
     version: str = Form("v1"),
     robot_model: str = Form("g1_dex3"),
-    image_id: str = Form("tongrobot/base:py310-torch2.4-cu121"),
+    image_id: str = Form(DEFAULT_BASE_IMAGE_ID),
     policy_mode: str = Form("vla_with_sonic"),
     entrypoint: str = Form("main:ExampleMyVLAPolicy"),
     user: AuthUser = Depends(require_non_viewer),
@@ -238,8 +244,14 @@ async def upload_policy(
         )
     if robot_model not in ROBOT_MODEL_IDS:
         raise HTTPException(status_code=400, detail={"code": "INVALID_ROBOT", "message": f"不支持的机型：{robot_model}"})
-    if image_id not in BASE_IMAGE_IDS:
-        raise HTTPException(status_code=400, detail={"code": "INVALID_IMAGE", "message": f"不支持的基础镜像：{image_id}"})
+    if image_id not in SELECTABLE_BASE_IMAGE_IDS:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "INVALID_IMAGE",
+                "message": f"不支持的自定义策略基础镜像：{image_id}（请基于 {DEFAULT_BASE_IMAGE_ID} 构建；mvp/b-edge:sonic-v1.2 为路线 1 常驻遥操专用）",
+            },
+        )
     try:
         mode_enum = PolicyMode(policy_mode)
     except ValueError:

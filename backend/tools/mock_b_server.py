@@ -22,9 +22,19 @@ import websockets
 
 HOST = os.environ.get("MOCK_B_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MOCK_B_PORT", "8765"))
-MOCK_IDE_PORT = int(os.environ.get("MOCK_IDE_PORT", "18080"))
+MOCK_DEV_GATEWAY_PORT = int(os.environ.get("MOCK_DEV_GATEWAY_PORT", os.environ.get("MOCK_IDE_PORT", "8770")))
 _mock_ide_server_started = False
 _mock_dev_containers: dict[str, dict] = {}
+if os.environ.get("MOCK_SEED_ORPHAN_CID"):
+    _ocid = os.environ["MOCK_SEED_ORPHAN_CID"]
+    _mock_dev_containers[_ocid] = {
+        "container_id": _ocid,
+        "status": "RUNNING",
+        "access_token": "orphan-tok",
+        "disk_used_mb": 1234,
+        "volume_path": f"/data/telehub/workspaces/{_ocid}",
+        "freeze_seq": 0,
+    }
 
 # 最小合法 1x1 JPEG 字节流（无额外依赖即可运行；若安装 Pillow 可替换为动态画面）
 TINY_JPEG = base64.b64decode(
@@ -204,21 +214,88 @@ async def run_mock_validation(ws, msg: dict) -> None:
 
 
 async def ensure_mock_ide_server() -> int:
+    """模拟 B 端统一单网关 (:8770)，按 /dev-env/<container_id>/* 路由并校验 X-TeleHub-Dev-Token。"""
     global _mock_ide_server_started
     if _mock_ide_server_started:
-        return MOCK_IDE_PORT
+        return MOCK_DEV_GATEWAY_PORT
 
     async def handle_http(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            req_line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+            req_line = await asyncio.wait_for(reader.readline(), timeout=5.0)
+            if not req_line:
+                return
+            parts = req_line.decode("utf-8", errors="ignore").strip().split(" ")
+            method = parts[0].upper() if len(parts) >= 1 else "GET"
+            raw_path = parts[1] if len(parts) >= 2 else "/"
+
+            headers: dict[str, str] = {}
             while True:
-                line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                line = await asyncio.wait_for(reader.readline(), timeout=5.0)
                 if not line or line == b"\r\n":
                     break
-            path = req_line.decode("utf-8", errors="ignore").split(" ")[1] if b" " in req_line else "/"
+                decoded = line.decode("utf-8", errors="ignore").strip()
+                if ":" in decoded:
+                    k, v = decoded.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            # Read request body (supports chunked or content-length for streaming upload E2E verification)
+            body_len = 0
+            if headers.get("transfer-encoding", "").lower() == "chunked":
+                while True:
+                    sz_line = await asyncio.wait_for(reader.readline(), timeout=5.0)
+                    sz = int(sz_line.strip().split(b";", 1)[0], 16)
+                    if sz == 0:
+                        await reader.readline()
+                        break
+                    chunk = await asyncio.wait_for(reader.readexactly(sz), timeout=10.0)
+                    body_len += len(chunk)
+                    await reader.readline()
+            elif "content-length" in headers:
+                cl = int(headers["content-length"])
+                if cl > 0:
+                    data = await asyncio.wait_for(reader.readexactly(cl), timeout=10.0)
+                    body_len = len(data)
+
+            # Extract container_id from /dev-env/<cid>/...
+            clean_path = raw_path.split("?", 1)[0]
+            segs = [s for s in clean_path.split("/") if s]
+            cid = segs[1] if len(segs) >= 2 and segs[0] == "dev-env" else None
+            info = _mock_dev_containers.get(cid) if cid else None
+            token_hdr = headers.get("x-telehub-dev-token", "")
+
+            if cid and (info is None or info.get("status") != "RUNNING"):
+                err = b'{"error":"container_not_running"}'
+                writer.write(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\n"
+                    + f"Content-Length: {len(err)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + err
+                )
+                await writer.drain()
+                return
+
+            if cid and info and info.get("access_token") and token_hdr != info["access_token"]:
+                err = b'{"error":"invalid_dev_token"}'
+                writer.write(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
+                    + f"Content-Length: {len(err)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + err
+                )
+                await writer.drain()
+                return
+
+            if method in ("POST", "PUT"):
+                payload = json.dumps({"ok": True, "container_id": cid, "received_bytes": body_len}).encode("utf-8")
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + payload
+                )
+                await writer.drain()
+                return
+
             html = f"""<!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><title>TeleHub Mock code-server</title>
+<head><meta charset="utf-8"><title>TeleHub Mock code-server (:8770 单网关)</title>
 <style>
   body {{ margin:0; font-family: ui-monospace, Menlo, monospace; background:#1e1e1e; color:#d4d4d4; padding:20px; }}
   .box {{ border:1px solid #3c3c3c; border-radius:8px; padding:16px; background:#252526; }}
@@ -228,9 +305,9 @@ async def ensure_mock_ide_server() -> int:
 </style></head>
 <body>
   <div class="box">
-    <h2>Mock code-server (Dev Container IDE 联调桩)</h2>
-    <p>当前代理路径：<code>{path}</code></p>
-    <p>实际部署到 B 端 4090 后，此处将渲染真实 <code>code-server</code>（VS Code 网页版 + 终端 + 拖拽上传 .zip/.tar.gz）。</p>
+    <h2>Mock code-server (方案 B 单网关 :8770 联调桩)</h2>
+    <p>容器 ID：<code>{cid or "unknown"}</code> · 代理路径：<code>{raw_path}</code></p>
+    <p><code>X-TeleHub-Dev-Token</code> 校验通过（容器内 <code>--auth none</code> 零弹窗免登）。</p>
     <pre>$ ls -la /workspace
 drwxr-xr-x main.py
 -rw-r--r-- manifest.yaml
@@ -253,25 +330,32 @@ $ python tongrobot_vla_sdk.py
         finally:
             writer.close()
 
-    await asyncio.start_server(handle_http, "127.0.0.1", MOCK_IDE_PORT)
+    await asyncio.start_server(handle_http, "127.0.0.1", MOCK_DEV_GATEWAY_PORT)
     _mock_ide_server_started = True
-    return MOCK_IDE_PORT
+    return MOCK_DEV_GATEWAY_PORT
 
 
 async def run_mock_dev_rpc(ws, msg: dict) -> None:
     mtype = msg.get("type")
     cid = str(msg.get("container_id") or "dev_mock")
     if mtype == "dev_start":
-        ide_port = await ensure_mock_ide_server()
-        vol = f"/data/dev_volumes/{cid}"
+        gw_port = await ensure_mock_ide_server()
+        vol = f"/data/telehub/workspaces/{cid}"
+        tok = str(msg.get("access_token") or hashlib.sha256(f"{cid}:{time.time()}".encode()).hexdigest()[:32])
+        prev = _mock_dev_containers.get(cid) or {}
+        disk_mb = int(prev.get("disk_used_mb", 512))
         _mock_dev_containers[cid] = {
             "container_id": cid,
             "image_id": msg.get("image_id"),
             "robot_model": msg.get("robot_model"),
             "gpu_enabled": bool(msg.get("gpu_enabled")),
-            "ide_port": ide_port,
+            "ide_port": gw_port,
+            "route_path": f"/dev-env/{cid}/",
+            "access_token": tok,
             "volume_path": vol,
-            "freeze_seq": 0,
+            "disk_used_mb": disk_mb,
+            "status": "RUNNING",
+            "freeze_seq": int(prev.get("freeze_seq", 0)),
         }
         await send_json(
             ws,
@@ -279,12 +363,22 @@ async def run_mock_dev_rpc(ws, msg: dict) -> None:
                 "type": "event",
                 "event": "dev_ready",
                 "ts": time.time(),
-                "data": {"container_id": cid, "ide_port": ide_port, "volume_path": vol},
+                "data": {
+                    "container_id": cid,
+                    "route_path": f"/dev-env/{cid}/",
+                    "access_token": tok,
+                    "disk_used_mb": disk_mb,
+                    "ide_port": gw_port,
+                    "volume_path": vol,
+                },
             },
         )
     elif mtype == "dev_stop":
-        if msg.get("destroy_volume"):
-            _mock_dev_containers.pop(cid, None)
+        if cid in _mock_dev_containers:
+            if msg.get("destroy_volume"):
+                _mock_dev_containers.pop(cid, None)
+            else:
+                _mock_dev_containers[cid]["status"] = "STOPPED"
         await send_json(
             ws,
             {
@@ -292,6 +386,35 @@ async def run_mock_dev_rpc(ws, msg: dict) -> None:
                 "event": "dev_stopped",
                 "ts": time.time(),
                 "data": {"container_id": cid, "destroyed": bool(msg.get("destroy_volume"))},
+            },
+        )
+    elif mtype == "dev_destroy":
+        _mock_dev_containers.pop(cid, None)
+        await send_json(
+            ws,
+            {
+                "type": "event",
+                "event": "dev_destroyed",
+                "ts": time.time(),
+                "data": {"container_id": cid, "destroyed": True},
+            },
+        )
+    elif mtype == "dev_list":
+        items = [
+            {
+                "container_id": k,
+                "status": v.get("status", "RUNNING"),
+                "disk_used_mb": int(v.get("disk_used_mb", 0)),
+            }
+            for k, v in _mock_dev_containers.items()
+        ]
+        await send_json(
+            ws,
+            {
+                "type": "event",
+                "event": "dev_list_resp",
+                "ts": time.time(),
+                "data": {"containers": items},
             },
         )
     elif mtype == "dev_freeze":
@@ -332,7 +455,7 @@ async def handle_control(ws) -> None:
         await run_mock_validation(ws, first_msg)
         return
 
-    if first_msg.get("type") in ("dev_start", "dev_stop", "dev_freeze"):
+    if first_msg.get("type") in ("dev_start", "dev_stop", "dev_destroy", "dev_list", "dev_freeze"):
         await run_mock_dev_rpc(ws, first_msg)
         return
 

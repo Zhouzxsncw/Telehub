@@ -1,23 +1,26 @@
 """
-TeleHub v2.1 云端开发容器（Dev Container）调度与不可变冻结发布管理器：
-- 管理 dev_containers 表生命周期（STARTING / RUNNING / STOPPED / DESTROYED）
-- 30 分钟无活动自动休眠（保留 /workspace 持久卷）
-- `dev_freeze`：调用 B 端冻结只读快照 → 入库不可变 PolicyArtifact (source_type="dev_freeze") → 立即触发 validate 冒烟验签
+TeleHub v2.1+ 云端开发容器（Dev Container）生命周期、单网关鉴权路由、双层配额与孤儿对账管理器
+- 方案 B：B 端单网关 (:8770) 按 /dev-env/<container_id>/* 路由至 telehub-dev-net 内部容器 :8080
+- 鉴权：A 端反代 / Nginx auth_request 注入 X-TeleHub-Dev-Token，B 端网关校验通过后转发（容器内 --auth none）
+- 限流：单用户 1 运行 / 2 总数，B 节点全局 3 运行；默认 CPU-only；单卷 100 GB 监控
+- 回收：30 分钟空闲自动休眠 (dev_stop) + 7 天僵尸自动销毁 (dev_destroy) + 5 分钟 dev_list 孤儿对账
 """
 
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import json
+import secrets
 from typing import Any, Optional
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 import websockets
 
 from .auth import AuthUser
-from .catalog import BASE_IMAGE_IDS, ROBOT_MODEL_IDS
+from .catalog import DEFAULT_BASE_IMAGE_ID, ROBOT_MODEL_IDS, SELECTABLE_BASE_IMAGE_IDS
 from .config import settings
 from .db import SessionLocal
 from .models import (
@@ -30,16 +33,50 @@ from .models import (
     UserRole,
     utcnow,
 )
-from .resource_manager import ResourceError, _as_utc, _ts
+from .resource_manager import ResourceError
 from .station_logger import station_logger
 from .validation_manager import ValidationJob, validation_manager
+
+
+@dataclass
+class DevProxyTarget:
+    container_id: str
+    edge_b_host: str
+    gateway_port: int
+    route_path: str
+    access_token: str
+    legacy_ide_port: Optional[int] = None
+
+    @property
+    def upstream_http_base(self) -> str:
+        if self.route_path:
+            return f"http://{self.edge_b_host}:{self.gateway_port}"
+        return f"http://{self.edge_b_host}:{self.legacy_ide_port or self.gateway_port}"
+
+    @property
+    def upstream_ws_base(self) -> str:
+        if self.route_path:
+            return f"ws://{self.edge_b_host}:{self.gateway_port}"
+        return f"ws://{self.edge_b_host}:{self.legacy_ide_port or self.gateway_port}"
+
+
+def _ts(dt: Optional[datetime]) -> Optional[float]:
+    return dt.timestamp() if dt else None
+
+
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
 async def _send_b_dev_rpc(
     edge_b_host: str,
     edge_b_port: int,
     payload: dict[str, Any],
-    expect_event: str,
+    expect_events: tuple[str, ...],
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     url = f"ws://{edge_b_host}:{edge_b_port}/control"
@@ -51,7 +88,7 @@ async def _send_b_dev_rpc(
             while True:
                 rem = deadline - loop.time()
                 if rem <= 0:
-                    raise ResourceError(504, "EDGE_TIMEOUT", f"等待 B 端返回 {expect_event} 超时")
+                    raise ResourceError(504, "EDGE_TIMEOUT", f"等待 B 端返回 {expect_events[0]} 超时")
                 raw = await asyncio.wait_for(ws.recv(), timeout=rem)
                 if isinstance(raw, bytes):
                     continue
@@ -59,8 +96,10 @@ async def _send_b_dev_rpc(
                     msg = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
-                if msg.get("type") == "event" and msg.get("event") == expect_event:
+                if msg.get("type") == "event" and msg.get("event") in expect_events:
                     return msg.get("data") if isinstance(msg.get("data"), dict) else {}
+                if msg.get("type") in expect_events:
+                    return msg
                 if msg.get("type") == "event" and msg.get("event") in ("dev_error", "bad_message"):
                     detail = str((msg.get("data") or {}).get("detail") or msg.get("event"))
                     raise ResourceError(502, "EDGE_DEV_ERROR", f"B 端开发容器操作失败：{detail}")
@@ -74,6 +113,9 @@ async def _send_b_dev_rpc(
 
 
 def container_to_dict(row: DevContainer, owner_name: str) -> dict[str, Any]:
+    is_running = row.status == DevContainerStatus.RUNNING
+    route_path = row.route_path or f"/dev-env/{row.id}/"
+    ide_url = f"/dev-env/{row.id}/?folder=/workspace" if is_running else None
     return {
         "id": row.id,
         "user_id": row.user_id,
@@ -82,30 +124,98 @@ def container_to_dict(row: DevContainer, owner_name: str) -> dict[str, Any]:
         "robot_model": row.robot_model,
         "base_image_id": row.base_image_id,
         "edge_b_host": row.edge_b_host,
+        "route_path": route_path,
         "ide_port": row.ide_port,
         "volume_path": row.volume_path,
+        "disk_used_mb": int(row.disk_used_mb or 0),
+        "disk_quota_mb": settings.dev_disk_quota_mb,
+        "disk_warn_mb": settings.dev_disk_warn_mb,
         "gpu_enabled": row.gpu_enabled,
         "status": row.status.value,
-        "ide_proxy_url": f"/dev-proxy/{row.id}/" if row.status == DevContainerStatus.RUNNING and row.ide_port else None,
+        "ide_proxy_url": ide_url,
         "last_active_at": _ts(row.last_active_at),
+        "stopped_at": _ts(row.stopped_at),
         "created_at": _ts(row.created_at),
     }
 
 
 class DevContainerManager:
-    async def sweep_idle_containers(self) -> None:
-        cutoff = utcnow() - timedelta(seconds=settings.dev_idle_timeout_sec)
+    def get_quota_summary(self, user: AuthUser) -> dict[str, Any]:
+        active_statuses = (DevContainerStatus.CREATING, DevContainerStatus.RUNNING)
+        alive_statuses = (
+            DevContainerStatus.CREATING,
+            DevContainerStatus.RUNNING,
+            DevContainerStatus.STOPPED,
+            DevContainerStatus.ERROR,
+        )
+        with SessionLocal() as db:
+            user_running = (
+                db.execute(
+                    select(func.count(DevContainer.id)).where(
+                        DevContainer.user_id == user.id,
+                        DevContainer.status.in_(active_statuses),
+                    )
+                ).scalar_one()
+                or 0
+            )
+            user_total = (
+                db.execute(
+                    select(func.count(DevContainer.id)).where(
+                        DevContainer.user_id == user.id,
+                        DevContainer.status.in_(alive_statuses),
+                    )
+                ).scalar_one()
+                or 0
+            )
+            global_running = (
+                db.execute(
+                    select(func.count(DevContainer.id)).where(
+                        DevContainer.status.in_(active_statuses),
+                    )
+                ).scalar_one()
+                or 0
+            )
+        return {
+            "user_running": int(user_running),
+            "user_max_running": settings.dev_max_running_per_user,
+            "user_total": int(user_total),
+            "user_max_total": settings.dev_max_total_per_user,
+            "global_running": int(global_running),
+            "global_max_running": settings.dev_max_running_global,
+            "gpu_allowed": settings.dev_allow_gpu,
+            "disk_quota_mb": settings.dev_disk_quota_mb,
+            "disk_warn_mb": settings.dev_disk_warn_mb,
+        }
+
+    async def sweep_idle_and_zombie_containers(self) -> dict[str, int]:
+        """30 分钟空闲自动休眠 (dev_stop) + 7 天 STOPPED 僵尸自动销毁 (dev_destroy)。"""
+        now = utcnow()
+        idle_cutoff = now - timedelta(seconds=settings.dev_idle_timeout_sec)
+        zombie_cutoff = now - timedelta(seconds=settings.dev_stopped_ttl_sec)
         to_stop: list[tuple[str, str]] = []
+        to_destroy: list[tuple[str, str]] = []
+
         with SessionLocal() as db:
             running = db.execute(
                 select(DevContainer).where(DevContainer.status == DevContainerStatus.RUNNING)
             ).scalars().all()
             for c in running:
                 last_act = _as_utc(c.last_active_at) or _as_utc(c.created_at)
-                if last_act is not None and last_act < cutoff:
+                if last_act is not None and last_act < idle_cutoff:
                     c.status = DevContainerStatus.STOPPED
+                    c.stopped_at = now
                     to_stop.append((c.id, c.edge_b_host))
-            if to_stop:
+
+            stopped = db.execute(
+                select(DevContainer).where(DevContainer.status == DevContainerStatus.STOPPED)
+            ).scalars().all()
+            for c in stopped:
+                ref_ts = _as_utc(c.stopped_at) or _as_utc(c.last_active_at) or _as_utc(c.created_at)
+                if ref_ts is not None and ref_ts < zombie_cutoff:
+                    c.status = DevContainerStatus.DELETING
+                    to_destroy.append((c.id, c.edge_b_host))
+
+            if to_stop or to_destroy:
                 db.commit()
 
         for cid, host in to_stop:
@@ -114,26 +224,137 @@ class DevContainerManager:
                 await _send_b_dev_rpc(
                     host,
                     settings.edge_b_port,
-                    {"type": "dev_stop", "container_id": cid, "destroy_volume": False},
-                    expect_event="dev_stopped",
+                    {"type": "dev_stop", "container_id": cid},
+                    expect_events=("dev_stopped",),
                     timeout_s=10.0,
                 )
             except Exception:
                 pass
 
-    async def list_containers(self, user: AuthUser) -> list[dict[str, Any]]:
-        await self.sweep_idle_containers()
+        for cid, host in to_destroy:
+            station_logger.info("dev_container=%s event=zombie_auto_destroy host=%s", cid, host)
+            try:
+                await _send_b_dev_rpc(
+                    host,
+                    settings.edge_b_port,
+                    {"type": "dev_destroy", "container_id": cid},
+                    expect_events=("dev_destroyed", "dev_stopped"),
+                    timeout_s=15.0,
+                )
+            except Exception:
+                pass
+            with SessionLocal() as db:
+                row = db.get(DevContainer, cid)
+                if row is not None:
+                    row.status = DevContainerStatus.DELETED
+                    row.access_token = None
+                    row.ide_port = None
+                    db.commit()
+
+        return {"auto_stopped": len(to_stop), "auto_destroyed": len(to_destroy)}
+
+    async def reconcile_with_edge_b(self, edge_b_host: Optional[str] = None) -> dict[str, int]:
+        """5 分钟及启动时执行 dev_list 孤儿容器对账与磁盘占用同步。"""
+        host = edge_b_host or settings.edge_b_host
+        try:
+            data = await _send_b_dev_rpc(
+                host,
+                settings.edge_b_port,
+                {"type": "dev_list"},
+                expect_events=("dev_list_resp",),
+                timeout_s=10.0,
+            )
+        except Exception as exc:
+            station_logger.warning("dev_reconcile host=%s skipped=%s", host, exc)
+            return {"orphans_destroyed": 0, "status_fixed": 0, "synced": 0}
+
+        raw_list = data.get("containers")
+        if not isinstance(raw_list, list):
+            return {"orphans_destroyed": 0, "status_fixed": 0, "synced": 0}
+
+        b_map: dict[str, dict[str, Any]] = {}
+        for item in raw_list:
+            if isinstance(item, dict) and item.get("container_id"):
+                b_map[str(item["container_id"])] = item
+
+        orphans: list[str] = []
+        status_fixed = 0
+        synced = 0
+
+        with SessionLocal() as db:
+            db_rows = {
+                c.id: c
+                for c in db.execute(
+                    select(DevContainer).where(DevContainer.edge_b_host == host)
+                ).scalars().all()
+            }
+
+            # 1. Check every container reported by B
+            for cid, info in b_map.items():
+                row = db_rows.get(cid)
+                if row is None or row.status in (DevContainerStatus.DELETED, DevContainerStatus.DELETING):
+                    orphans.append(cid)
+                    continue
+
+                if info.get("disk_used_mb") is not None:
+                    row.disk_used_mb = max(0, int(info["disk_used_mb"]))
+                    synced += 1
+
+                b_status = str(info.get("status") or "").upper()
+                if row.status == DevContainerStatus.RUNNING and b_status not in ("RUNNING", "UP"):
+                    row.status = DevContainerStatus.STOPPED
+                    row.stopped_at = row.stopped_at or utcnow()
+                    status_fixed += 1
+
+            # 2. Check DB RUNNING rows that disappeared on B
+            for cid, row in db_rows.items():
+                if row.status == DevContainerStatus.RUNNING and cid not in b_map:
+                    row.status = DevContainerStatus.ERROR
+                    row.stopped_at = row.stopped_at or utcnow()
+                    status_fixed += 1
+
+            db.commit()
+
+        # 3. Actively reap orphans on B
+        for cid in orphans:
+            station_logger.warning("dev_reconcile event=reap_orphan container_id=%s host=%s", cid, host)
+            try:
+                await _send_b_dev_rpc(
+                    host,
+                    settings.edge_b_port,
+                    {"type": "dev_destroy", "container_id": cid},
+                    expect_events=("dev_destroyed", "dev_stopped"),
+                    timeout_s=15.0,
+                )
+            except Exception:
+                pass
+            with SessionLocal() as db:
+                row = db.get(DevContainer, cid)
+                if row is not None and row.status == DevContainerStatus.DELETING:
+                    row.status = DevContainerStatus.DELETED
+                    row.access_token = None
+                    db.commit()
+
+        return {
+            "orphans_destroyed": len(orphans),
+            "status_fixed": status_fixed,
+            "synced": synced,
+        }
+
+    async def list_containers(self, user: AuthUser) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        await self.sweep_idle_and_zombie_containers()
         with SessionLocal() as db:
             stmt = (
                 select(DevContainer, User.username)
                 .join(User, DevContainer.user_id == User.id)
-                .where(DevContainer.status != DevContainerStatus.DESTROYED)
+                .where(DevContainer.status != DevContainerStatus.DELETED)
                 .order_by(DevContainer.created_at.desc())
             )
             if user.role != UserRole.ADMIN:
                 stmt = stmt.where(DevContainer.user_id == user.id)
             rows = db.execute(stmt).all()
-            return [container_to_dict(c, uname) for c, uname in rows]
+            items = [container_to_dict(c, uname) for c, uname in rows]
+        return items, self.get_quota_summary(user)
 
     async def create_and_start(
         self,
@@ -146,12 +367,44 @@ class DevContainerManager:
     ) -> dict[str, Any]:
         if robot_model not in ROBOT_MODEL_IDS:
             raise ResourceError(400, "INVALID_ROBOT", f"不支持的机型：{robot_model}")
-        if base_image_id not in BASE_IMAGE_IDS:
-            raise ResourceError(400, "INVALID_IMAGE", f"不支持的基础镜像：{base_image_id}")
+        if base_image_id not in SELECTABLE_BASE_IMAGE_IDS:
+            raise ResourceError(
+                400,
+                "INVALID_IMAGE",
+                f"不支持的开发容器基础镜像：{base_image_id}（请基于 {DEFAULT_BASE_IMAGE_ID} 构建；mvp/b-edge:sonic-v1.2 为路线 1 常驻遥操专用）",
+            )
+        if gpu_enabled and not settings.dev_allow_gpu:
+            raise ResourceError(
+                403,
+                "DEV_GPU_DISABLED",
+                "开发容器默认 CPU-only（严禁抢占 4090 真机显存）；模型推理与验证请提交冻结至冒烟/云仿真池",
+            )
+
+        quota = self.get_quota_summary(user)
+        if quota["user_total"] >= quota["user_max_total"]:
+            raise ResourceError(
+                409,
+                "DEV_QUOTA_USER_TOTAL",
+                f"已达单用户容器总数上限 ({quota['user_total']}/{quota['user_max_total']})，请先销毁旧容器释放磁盘空间",
+            )
+        if quota["user_running"] >= quota["user_max_running"]:
+            raise ResourceError(
+                409,
+                "DEV_QUOTA_USER_RUNNING",
+                f"已达单用户同时运行上限 ({quota['user_running']}/{quota['user_max_running']})，请先休眠当前运行中的容器",
+            )
+        if quota["global_running"] >= quota["global_max_running"]:
+            raise ResourceError(
+                409,
+                "DEV_QUOTA_GLOBAL_RUNNING",
+                f"边缘节点开发容器全局并发已满 ({quota['global_running']}/{quota['global_max_running']})，请稍后再试",
+            )
 
         cid = f"dev_u{user.id}_{uuid4().hex[:6]}"
         edge_b_host = settings.edge_b_host
         clean_name = name.strip() or f"{robot_model} 开发容器"
+        gen_token = secrets.token_hex(16)  # 32-char hex token
+        route_path = f"/dev-env/{cid}/"
 
         with SessionLocal() as db:
             row = DevContainer(
@@ -161,8 +414,11 @@ class DevContainerManager:
                 robot_model=robot_model,
                 base_image_id=base_image_id,
                 edge_b_host=edge_b_host,
-                gpu_enabled=gpu_enabled,
-                status=DevContainerStatus.STARTING,
+                route_path=route_path,
+                access_token=gen_token,
+                disk_used_mb=0,
+                gpu_enabled=bool(gpu_enabled and settings.dev_allow_gpu),
+                status=DevContainerStatus.CREATING,
                 last_active_at=utcnow(),
             )
             db.add(row)
@@ -179,90 +435,133 @@ class DevContainerManager:
                     "username": user.username,
                     "image_id": base_image_id,
                     "robot_model": robot_model,
-                    "gpu_enabled": gpu_enabled,
+                    "gpu_enabled": bool(gpu_enabled and settings.dev_allow_gpu),
+                    "access_token": gen_token,
                 },
-                expect_event="dev_ready",
+                expect_events=("dev_ready",),
                 timeout_s=45.0,
             )
         except Exception:
             with SessionLocal() as db:
                 row = db.get(DevContainer, cid)
                 if row is not None:
-                    row.status = DevContainerStatus.STOPPED
+                    row.status = DevContainerStatus.ERROR
                     db.commit()
             raise
 
         with SessionLocal() as db:
             row = db.get(DevContainer, cid)
             assert row is not None
+            row.route_path = str(data.get("route_path") or route_path)
+            if data.get("access_token"):
+                row.access_token = str(data["access_token"])
             row.ide_port = int(data["ide_port"]) if data.get("ide_port") else None
-            row.volume_path = str(data.get("volume_path") or f"/data/dev_volumes/{cid}")
+            row.volume_path = str(data.get("volume_path") or f"/data/telehub/workspaces/{cid}")
+            if data.get("disk_used_mb") is not None:
+                row.disk_used_mb = max(0, int(data["disk_used_mb"]))
             row.status = DevContainerStatus.RUNNING
+            row.stopped_at = None
             row.last_active_at = utcnow()
             db.commit()
             db.refresh(row)
             station_logger.info(
-                "dev_container=%s event=started user=%s ide_port=%s gpu=%s",
+                "dev_container=%s event=started user=%s route=%s disk_mb=%d",
                 cid,
                 user.username,
-                row.ide_port,
-                gpu_enabled,
+                row.route_path,
+                row.disk_used_mb,
             )
             return container_to_dict(row, user.username)
 
     async def resume_container(self, container_id: str, user: AuthUser) -> dict[str, Any]:
         with SessionLocal() as db:
             row = db.get(DevContainer, container_id)
-            if row is None or row.status == DevContainerStatus.DESTROYED:
+            if row is None or row.status in (DevContainerStatus.DELETED, DevContainerStatus.DELETING):
                 raise ResourceError(404, "DEV_NOT_FOUND", "开发容器不存在或已销毁")
             if row.user_id != user.id and user.role != UserRole.ADMIN:
                 raise ResourceError(403, "FORBIDDEN", "无权操作他人的开发容器")
-            row.status = DevContainerStatus.STARTING
-            db.commit()
+            if row.status == DevContainerStatus.RUNNING:
+                owner = db.get(User, row.user_id)
+                return container_to_dict(row, owner.username if owner else user.username)
+
             edge_b_host = row.edge_b_host
             image_id = row.base_image_id
             robot_model = row.robot_model
-            gpu_enabled = row.gpu_enabled
+            gpu_enabled = bool(row.gpu_enabled and settings.dev_allow_gpu)
             owner_id = row.user_id
+            token = row.access_token or secrets.token_hex(16)
 
-        data = await _send_b_dev_rpc(
-            edge_b_host,
-            settings.edge_b_port,
-            {
-                "type": "dev_start",
-                "container_id": container_id,
-                "user_id": owner_id,
-                "username": user.username,
-                "image_id": image_id,
-                "robot_model": robot_model,
-                "gpu_enabled": gpu_enabled,
-            },
-            expect_event="dev_ready",
-            timeout_s=45.0,
-        )
+        # Enforce running quotas before waking up
+        quota = self.get_quota_summary(user)
+        if quota["user_running"] >= quota["user_max_running"]:
+            raise ResourceError(
+                409,
+                "DEV_QUOTA_USER_RUNNING",
+                f"已达单用户同时运行上限 ({quota['user_running']}/{quota['user_max_running']})，请先休眠其他容器",
+            )
+        if quota["global_running"] >= quota["global_max_running"]:
+            raise ResourceError(
+                409,
+                "DEV_QUOTA_GLOBAL_RUNNING",
+                f"节点全局并发已满 ({quota['global_running']}/{quota['global_max_running']})，请稍后再试",
+            )
 
         with SessionLocal() as db:
             row = db.get(DevContainer, container_id)
             assert row is not None
+            row.status = DevContainerStatus.CREATING
+            row.access_token = token
+            db.commit()
+
+        try:
+            data = await _send_b_dev_rpc(
+                edge_b_host,
+                settings.edge_b_port,
+                {
+                    "type": "dev_start",
+                    "container_id": container_id,
+                    "user_id": owner_id,
+                    "username": user.username,
+                    "image_id": image_id,
+                    "robot_model": robot_model,
+                    "gpu_enabled": gpu_enabled,
+                    "access_token": token,
+                },
+                expect_events=("dev_ready",),
+                timeout_s=45.0,
+            )
+        except Exception:
+            with SessionLocal() as db:
+                row = db.get(DevContainer, container_id)
+                if row is not None:
+                    row.status = DevContainerStatus.STOPPED
+                    db.commit()
+            raise
+
+        with SessionLocal() as db:
+            row = db.get(DevContainer, container_id)
+            assert row is not None
+            row.route_path = str(data.get("route_path") or row.route_path or f"/dev-env/{container_id}/")
+            if data.get("access_token"):
+                row.access_token = str(data["access_token"])
             row.ide_port = int(data["ide_port"]) if data.get("ide_port") else row.ide_port
-            row.volume_path = str(data.get("volume_path") or row.volume_path or "")
+            row.volume_path = str(data.get("volume_path") or row.volume_path or f"/data/telehub/workspaces/{container_id}")
+            if data.get("disk_used_mb") is not None:
+                row.disk_used_mb = max(0, int(data["disk_used_mb"]))
             row.status = DevContainerStatus.RUNNING
+            row.stopped_at = None
             row.last_active_at = utcnow()
             db.commit()
             db.refresh(row)
             owner = db.get(User, row.user_id)
             return container_to_dict(row, owner.username if owner else user.username)
 
-    async def stop_container(
-        self,
-        container_id: str,
-        user: AuthUser,
-        destroy_volume: bool = False,
-    ) -> dict[str, Any]:
+    async def stop_container(self, container_id: str, user: AuthUser) -> dict[str, Any]:
+        """休眠容器（docker stop）：释放 CPU/内存与运行名额，保留 100 GB /workspace 数据。"""
         with SessionLocal() as db:
             row = db.get(DevContainer, container_id)
-            if row is None:
-                raise ResourceError(404, "DEV_NOT_FOUND", "开发容器不存在")
+            if row is None or row.status == DevContainerStatus.DELETED:
+                raise ResourceError(404, "DEV_NOT_FOUND", "开发容器不存在或已销毁")
             if row.user_id != user.id and user.role != UserRole.ADMIN:
                 raise ResourceError(403, "FORBIDDEN", "无权操作他人的开发容器")
             edge_b_host = row.edge_b_host
@@ -271,19 +570,54 @@ class DevContainerManager:
             await _send_b_dev_rpc(
                 edge_b_host,
                 settings.edge_b_port,
-                {"type": "dev_stop", "container_id": container_id, "destroy_volume": destroy_volume},
-                expect_event="dev_stopped",
+                {"type": "dev_stop", "container_id": container_id},
+                expect_events=("dev_stopped",),
                 timeout_s=15.0,
             )
         except ResourceError:
-            # Allow stopping/cleaning DB record even if B container already exited
             pass
 
         with SessionLocal() as db:
             row = db.get(DevContainer, container_id)
             assert row is not None
-            row.status = DevContainerStatus.DESTROYED if destroy_volume else DevContainerStatus.STOPPED
-            row.ide_port = None if destroy_volume else row.ide_port
+            row.status = DevContainerStatus.STOPPED
+            row.stopped_at = utcnow()
+            db.commit()
+            db.refresh(row)
+            owner = db.get(User, row.user_id)
+            return container_to_dict(row, owner.username if owner else user.username)
+
+    async def destroy_container(self, container_id: str, user: AuthUser) -> dict[str, Any]:
+        """彻底销毁容器（docker rm -f + 删除 /workspace 卷），释放磁盘与用户总数配额。"""
+        with SessionLocal() as db:
+            row = db.get(DevContainer, container_id)
+            if row is None:
+                raise ResourceError(404, "DEV_NOT_FOUND", "开发容器不存在")
+            if row.user_id != user.id and user.role != UserRole.ADMIN:
+                raise ResourceError(403, "FORBIDDEN", "无权销毁他人的开发容器")
+            edge_b_host = row.edge_b_host
+            row.status = DevContainerStatus.DELETING
+            db.commit()
+
+        try:
+            await _send_b_dev_rpc(
+                edge_b_host,
+                settings.edge_b_port,
+                {"type": "dev_destroy", "container_id": container_id},
+                expect_events=("dev_destroyed", "dev_stopped"),
+                timeout_s=20.0,
+            )
+        except ResourceError:
+            # 即使 B 端暂时失联，状态保持 DELETING，后续 5 分钟对账会自动补刀销毁；
+            # 但为了明确反馈给前端或支持单机清理，我们记录日志并标记 DELETED（若需严格等 B 确认可留 DELETING）
+            station_logger.warning("dev_container=%s event=destroy_b_unreachable_will_reconcile", container_id)
+
+        with SessionLocal() as db:
+            row = db.get(DevContainer, container_id)
+            assert row is not None
+            row.status = DevContainerStatus.DELETED
+            row.access_token = None
+            row.ide_port = None
             db.commit()
             db.refresh(row)
             owner = db.get(User, row.user_id)
@@ -319,6 +653,12 @@ class DevContainerManager:
                 raise ResourceError(409, "DEV_NOT_RUNNING", "开发容器未处于 RUNNING 状态，请先唤醒容器再冻结")
             if row.user_id != user.id and user.role != UserRole.ADMIN:
                 raise ResourceError(403, "FORBIDDEN", "无权冻结他人的开发容器")
+            if int(row.disk_used_mb or 0) >= settings.dev_disk_quota_mb:
+                raise ResourceError(
+                    400,
+                    "DEV_DISK_QUOTA_EXCEEDED",
+                    f"容器磁盘占用已达上限 ({row.disk_used_mb} MB / {settings.dev_disk_quota_mb} MB)，请清理临时文件后再冻结",
+                )
             edge_b_host = row.edge_b_host
             robot_model = row.robot_model
             base_image_id = row.base_image_id
@@ -335,8 +675,8 @@ class DevContainerManager:
                 "policy_mode": mode_enum.value,
                 "robot_model": robot_model,
             },
-            expect_event="dev_frozen",
-            timeout_s=90.0,
+            expect_events=("dev_frozen",),
+            timeout_s=120.0,
         )
 
         sha256 = str(data.get("sha256") or "").strip()
@@ -383,7 +723,6 @@ class DevContainerManager:
             else None
         )
 
-        # 冻结后自动进入无头冒烟验签流水线 (validate)
         job = validation_manager.start_job(
             policy=art,
             scene=scene,
@@ -401,16 +740,23 @@ class DevContainerManager:
         )
         return art, job
 
-    def resolve_proxy_target(self, container_id: str, user: AuthUser) -> tuple[str, int]:
+    def resolve_proxy_target(self, container_id: str, user: AuthUser) -> DevProxyTarget:
         with SessionLocal() as db:
             row = db.get(DevContainer, container_id)
-            if row is None or row.status != DevContainerStatus.RUNNING or not row.ide_port:
-                raise ResourceError(404, "DEV_NOT_RUNNING", "开发容器未运行或 IDE 端口未就绪")
+            if row is None or row.status != DevContainerStatus.RUNNING:
+                raise ResourceError(404, "DEV_NOT_RUNNING", "开发容器未运行，请先唤醒容器")
             if row.user_id != user.id and user.role != UserRole.ADMIN:
                 raise ResourceError(403, "FORBIDDEN", "无权访问他人的开发容器 IDE")
             row.last_active_at = utcnow()
             db.commit()
-            return row.edge_b_host, int(row.ide_port)
+            return DevProxyTarget(
+                container_id=row.id,
+                edge_b_host=row.edge_b_host,
+                gateway_port=settings.edge_b_dev_gateway_port,
+                route_path=row.route_path or f"/dev-env/{row.id}/",
+                access_token=row.access_token or "",
+                legacy_ide_port=row.ide_port,
+            )
 
 
 dev_container_manager = DevContainerManager()

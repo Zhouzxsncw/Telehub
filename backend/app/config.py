@@ -4,10 +4,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=str(Path(__file__).resolve().parent.parent / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     edge_b_host: str = "127.0.0.1"
     edge_b_port: int = 8765
+    edge_b_dev_gateway_port: int = 8770
     b_supervisor_port: int = 5561
     b_supervisor_token: str = ""
     real_orin_host: str = "192.168.1.100"
@@ -15,14 +20,22 @@ class Settings(BaseSettings):
     l515_color_device: str = ""
     serve_static_dir: Optional[str] = None
 
-    # TeleHub v2.0: Persistence, Auth & Concurrency Quotas
+    # TeleHub v2.0 / v2.1: Persistence, Auth, Concurrency & Dev Container Quotas
     database_url: str = ""
     auth_secret: str = "telehub-dev-jwt-secret-change-in-prod"
     auth_token_ttl_sec: int = 8 * 3600
     sim_max_light: int = 3
     sim_max_heavy: int = 1
     station_idle_timeout_sec: int = 1800
-    dev_idle_timeout_sec: int = 1800
+    dev_idle_timeout_sec: int = 1800         # 30 min idle -> auto dev_stop
+    dev_stopped_ttl_sec: int = 7 * 86400     # 7 days STOPPED -> auto dev_destroy
+    dev_reconcile_interval_sec: int = 300    # 5 min orphan reconciliation via dev_list
+    dev_max_running_per_user: int = 1        # 单用户运行中上限
+    dev_max_total_per_user: int = 2          # 单用户总数上限（含休眠）
+    dev_max_running_global: int = 3          # 单台 4090 节点全局并发运行上限
+    dev_disk_quota_mb: int = 102400          # 单容器 100 GB 磁盘硬上限
+    dev_disk_warn_mb: int = 92160            # 单容器 90 GB 磁盘黄牌告警线
+    dev_allow_gpu: bool = False              # 默认 CPU-only，严禁抢占真机 4090 显存
     real_require_ops_reset: bool = False
     upload_dir: str = ""
 

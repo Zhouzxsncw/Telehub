@@ -185,10 +185,10 @@ my_cloud_policy.tar.gz
 \`15..21\`: \`left_shoulder_pitch, left_shoulder_roll, left_shoulder_yaw, left_elbow, left_wrist_roll, left_wrist_pitch, left_wrist_yaw\`
 \`22..28\`: \`right_shoulder_pitch, right_shoulder_roll, right_shoulder_yaw, right_elbow, right_wrist_roll, right_wrist_pitch, right_wrist_yaw\`
 
-## 4. 平台预置基础镜像（上传时 3 选 1）
-- \`tongrobot/base:py310-torch2.4-cu121\`（PyTorch \`.pt/.pth\` WBC、VLA 推荐）
-- \`tongrobot/base:onnx-trt\`（高频 \`.onnx\` / TensorRT \`.engine\`）
-- \`tongrobot/base:groot-sonic-v1.1\`（GR00T-WBC / SONIC 二开）
+## 4. B 端基础镜像说明（用户基于此构建自己的代码环境）
+- **路线 2 官方开发者基础镜像**：\`mvp/g1-dev-base:1.0\`（1.03 GB · Python 3.11 + MuJoCo + TongRobot 桥/仿真 + \`tongrobot\` SDK + \`unitree_sdk2py\`）
+- **注意**：\`mvp/g1-dev-base:1.0\` 为精简极速底座，**不预装 \`torch\` / \`onnxruntime\` / \`opencv-python\` / \`transformers\`**。请在「资产与策略 → 云端开发容器」基于 \`mvp/g1-dev-base:1.0\` 启动容器后，自行 \`pip install\` 您的策略所需依赖，最后点击「冻结版本并提交验证」自动产出包含您完整依赖环境的只读镜像（\`frozen_image_id\`）。
+- 另注：B 端常驻的 \`mvp/b-edge:sonic-v1.2\`（39 GB）仅专用于路线 1 默认 SONIC 遥操，不用于路线 2 自定义策略。
 
 ## 5. 硬红线与验收门槛
 1. **绝对离线（\`--network=none\`）**：禁止在代码里在线拉取 HuggingFace / URL，所有权重和 tokenizer 必须随包本地加载。

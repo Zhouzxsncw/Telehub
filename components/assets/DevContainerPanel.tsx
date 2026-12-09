@@ -11,12 +11,22 @@ import {
   type ValidationLogLine,
   type ValidationReport,
 } from "@/lib/api/artifacts";
-import { devContainersApi, type DevContainerItem } from "@/lib/api/devContainers";
+import {
+  devContainersApi,
+  type DevContainerItem,
+  type DevContainerQuota,
+} from "@/lib/api/devContainers";
 import LogTerminal from "./LogTerminal";
+
+function formatGb(mb: number): string {
+  if (mb < 1024) return `${mb} MB`;
+  return `${(mb / 1024).toFixed(1)} GB`;
+}
 
 export default function DevContainerPanel() {
   const [catalog, setCatalog] = useState<PlatformCatalog | null>(null);
   const [containers, setContainers] = useState<DevContainerItem[]>([]);
+  const [quota, setQuota] = useState<DevContainerQuota | null>(null);
   const [scenes, setScenes] = useState<SceneArtifact[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -27,11 +37,12 @@ export default function DevContainerPanel() {
   // Create form
   const [cName, setCName] = useState("");
   const [cRobot, setCRobot] = useState("g1_dex3");
-  const [cImage, setCImage] = useState("tongrobot/base:py310-torch2.4-cu121");
+  const [cImage, setCImage] = useState("mvp/g1-dev-base:1.0");
   const [cGpu, setCGpu] = useState(false);
 
-  // Active embedded IDE & freeze modal
+  // Active embedded IDE & freeze modal & destroy confirmation modal
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [confirmDestroy, setConfirmDestroy] = useState<DevContainerItem | null>(null);
   const [freezeOpen, setFreezeOpen] = useState(false);
   const [fName, setFName] = useState("");
   const [fVersion, setFVersion] = useState("v1.0.0");
@@ -54,16 +65,21 @@ export default function DevContainerPanel() {
     setLoading(true);
     setError("");
     try {
-      const [cat, list, scs] = await Promise.all([
+      const [cat, res, scs] = await Promise.all([
         artifactsApi.catalog(),
         devContainersApi.list(),
         artifactsApi.listScenes().catch(() => [] as SceneArtifact[]),
       ]);
       setCatalog(cat);
-      setContainers(list);
+      setContainers(res.items);
+      setQuota(res.quota);
       setScenes(scs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "无法读取开发容器列表（请确认已登录且 Platform A :8000 已启动）");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "无法读取开发容器列表（请确认已登录且 Platform A :8000 已启动）",
+      );
     } finally {
       setLoading(false);
     }
@@ -76,7 +92,20 @@ export default function DevContainerPanel() {
     };
   }, [refresh]);
 
-  const activeContainer = containers.find((c) => c.id === activeId && c.status === "RUNNING") ?? null;
+  const activeContainer =
+    containers.find((c) => c.id === activeId && c.status === "RUNNING") ?? null;
+
+  const atUserTotalLimit = quota ? quota.user_total >= quota.user_max_total : false;
+  const atUserRunningLimit = quota ? quota.user_running >= quota.user_max_running : false;
+  const atGlobalLimit = quota ? quota.global_running >= quota.global_max_running : false;
+  const createDisabled = creating || atUserTotalLimit || atUserRunningLimit || atGlobalLimit;
+  const createDisabledReason = atUserTotalLimit
+    ? `已达单人总数上限 (${quota?.user_total}/${quota?.user_max_total})，请先销毁旧容器`
+    : atUserRunningLimit
+      ? `已有运行中容器 (${quota?.user_running}/${quota?.user_max_running})，请先休眠`
+      : atGlobalLimit
+        ? `节点全局并发已满 (${quota?.global_running}/${quota?.global_max_running})`
+        : "";
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -84,16 +113,19 @@ export default function DevContainerPanel() {
     setError("");
     setNotice("");
     try {
-      const created = await devContainersApi.create({
+      const res = await devContainersApi.create({
         name: cName.trim() || `${cRobot} 开发容器`,
         robot_model: cRobot,
         base_image_id: cImage,
-        gpu_enabled: cGpu,
+        gpu_enabled: Boolean(quota?.gpu_allowed && cGpu),
       });
-      setContainers((prev) => [created, ...prev]);
+      setContainers((prev) => [res.container, ...prev]);
+      setQuota(res.quota);
       setCName("");
-      setActiveId(created.id);
-      setNotice(`开发容器 ${created.id} 已启动，可在下方嵌入式 IDE 编写代码、拖拽上传与安装依赖。`);
+      setActiveId(res.container.id);
+      setNotice(
+        `开发容器 ${res.container.id} 已通过 B 端单网关 (:8770) 启动，支持 20 GB+ VLA 权重流式上传（单卷上限 100 GB）。`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "启动开发容器失败");
     } finally {
@@ -105,8 +137,9 @@ export default function DevContainerPanel() {
     setBusyId(cid);
     setError("");
     try {
-      const updated = await devContainersApi.resume(cid);
-      setContainers((prev) => prev.map((c) => (c.id === cid ? updated : c)));
+      const res = await devContainersApi.resume(cid);
+      setContainers((prev) => prev.map((c) => (c.id === cid ? res.container : c)));
+      setQuota(res.quota);
       setActiveId(cid);
     } catch (err) {
       setError(err instanceof Error ? err.message : "唤醒开发容器失败");
@@ -119,10 +152,11 @@ export default function DevContainerPanel() {
     setBusyId(cid);
     setError("");
     try {
-      const updated = await devContainersApi.stop(cid);
-      setContainers((prev) => prev.map((c) => (c.id === cid ? updated : c)));
+      const res = await devContainersApi.stop(cid);
+      setContainers((prev) => prev.map((c) => (c.id === cid ? res.container : c)));
+      setQuota(res.quota);
       if (activeId === cid) setActiveId(null);
-      setNotice(`开发容器 ${cid} 已休眠（/workspace 磁盘数据已保留）。`);
+      setNotice(`开发容器 ${cid} 已休眠（CPU/内存已释放，/workspace 磁盘数据保留 7 天）。`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "休眠开发容器失败");
     } finally {
@@ -130,14 +164,16 @@ export default function DevContainerPanel() {
     }
   };
 
-  const handleDestroy = async (cid: string) => {
-    if (!window.confirm(`确认彻底销毁开发容器 ${cid} 及其持久卷？此操作不可恢复。`)) return;
-    setBusyId(cid);
+  const executeDestroy = async (target: DevContainerItem) => {
+    setConfirmDestroy(null);
+    setBusyId(target.id);
     setError("");
     try {
-      await devContainersApi.destroy(cid);
-      setContainers((prev) => prev.filter((c) => c.id !== cid));
-      if (activeId === cid) setActiveId(null);
+      const res = await devContainersApi.destroy(target.id);
+      setContainers((prev) => prev.filter((c) => c.id !== target.id));
+      setQuota(res.quota);
+      if (activeId === target.id) setActiveId(null);
+      setNotice(`开发容器 ${target.id} 及其 /workspace 持久卷已彻底销毁，配额与磁盘已释放。`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "销毁开发容器失败");
     } finally {
@@ -201,9 +237,58 @@ export default function DevContainerPanel() {
           lineHeight: 1.6,
         }}
       >
-        <b>开发态与真机态严格分离：</b>
-        云端开发容器允许访问外网安装依赖、在网页 VS Code（<code>code-server</code>）中改代码和解压大包，但<b>禁止直连真机</b>；调试完成后点击<b>「冻结版本并提交验证」</b>生成不可变 <code>SHA256</code> 快照，自动进入 <b>① 冒烟验证 → ② 云仿真交互验收 → ③ 真机排他评测</b> 流水线。
+        <b>单网关流式架构（支持 20 GB+ VLA 权重）与真机强隔离：</b>
+        开发容器运行在 B 端 <code>telehub-dev-net</code> 内部网络，统一经 <code>:8770</code> 单网关零拷贝流式传输（单卷配额 <b>100 GB</b>，默认 <b>CPU-only</b> 保护 4090 真机显存，30 分钟无操作自动休眠、7 天自动清理）。完成后点击<b>「冻结版本并提交验证」</b>进入 <b>① 冒烟 → ② 云仿真 → ③ 真机</b> 流水线。
       </div>
+
+      {/* Quota Summary Strip */}
+      {quota && (
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 10,
+            alignItems: "center",
+            padding: "9px 14px",
+            background: "var(--surface)",
+            border: "1px solid var(--line)",
+            borderRadius: 10,
+            fontSize: 12,
+          }}
+        >
+          <span>
+            <b>我的运行中：</b>
+            <span className="mono">
+              {quota.user_running} / {quota.user_max_running}
+            </span>
+          </span>
+          <span style={{ color: "var(--muted)" }}>·</span>
+          <span>
+            <b>我的总容器数（含休眠）：</b>
+            <span className="mono">
+              {quota.user_total} / {quota.user_max_total}
+            </span>
+          </span>
+          <span style={{ color: "var(--muted)" }}>·</span>
+          <span>
+            <b>B 节点全局并发：</b>
+            <span className="mono">
+              {quota.global_running} / {quota.global_max_running}
+            </span>
+          </span>
+          <span style={{ color: "var(--muted)" }}>·</span>
+          <span>
+            <b>单卷上限：</b>
+            <span className="mono">{formatGb(quota.disk_quota_mb)}</span>
+          </span>
+          <span
+            className="chip"
+            style={{ marginLeft: "auto", background: "var(--accent-soft)", color: "var(--accent-strong)" }}
+          >
+            {quota.gpu_allowed ? "管理员已开放按需 GPU" : "CPU-only（2C / 8G · 保护真机 4090 显存）"}
+          </span>
+        </div>
+      )}
 
       {notice && (
         <div
@@ -215,10 +300,46 @@ export default function DevContainerPanel() {
       )}
       {error && <div className="asset-error">{error}</div>}
 
+      {/* Destroy Confirmation Modal */}
+      {confirmDestroy && (
+        <div
+          style={{
+            border: "1.5px solid var(--danger)",
+            background: "var(--danger-soft)",
+            borderRadius: 12,
+            padding: "14px 16px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+          }}
+        >
+          <div style={{ fontWeight: 600, color: "var(--danger)", fontSize: 13.5 }}>
+            确认彻底销毁开发容器「{confirmDestroy.name}」({confirmDestroy.id})？
+          </div>
+          <div style={{ fontSize: 12, color: "var(--text-2)", lineHeight: 1.6 }}>
+            销毁将执行 <code>docker rm -f</code> 并<b>永久清空</b>持久卷{" "}
+            <code>{confirmDestroy.volume_path || `/data/telehub/workspaces/${confirmDestroy.id}`}</code>
+            （当前已占用 <b>{formatGb(confirmDestroy.disk_used_mb)}</b>），此操作不可恢复！若只是暂时离开请使用「休眠」。
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="btn danger"
+              onClick={() => void executeDestroy(confirmDestroy)}
+            >
+              确认永久销毁并删卷
+            </button>
+            <button type="button" className="btn" onClick={() => setConfirmDestroy(null)}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="panel">
         <div className="panel-head">
-          <span>创建云端开发容器（Dev Container · 默认 CPU，30 分钟无活动自动休眠保盘）</span>
-          <div className="sp">
+          <span>新建云端开发容器（Dev Container · 100 GB 持久化 /workspace）</span>
+          <div className="sp" style={{ display: "flex", gap: 6 }}>
             <button
               type="button"
               className="btn"
@@ -234,7 +355,7 @@ export default function DevContainerPanel() {
           onSubmit={(e) => void handleCreate(e)}
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
             gap: 12,
             alignItems: "end",
           }}
@@ -245,7 +366,7 @@ export default function DevContainerPanel() {
               className="input"
               value={cName}
               onChange={(e) => setCName(e.target.value)}
-              placeholder="例如 g1-vla-dev"
+              placeholder="例如 g1-vla-20gb-dev"
             />
           </label>
           <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
@@ -261,13 +382,13 @@ export default function DevContainerPanel() {
             </select>
           </label>
           <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-            <span>平台预置基础镜像（内置 code-server）</span>
+            <span>路线 2 基础镜像（用户在此基础上 pip install 适配自己代码）</span>
             <select className="input" value={cImage} onChange={(e) => setCImage(e.target.value)}>
               {(
-                catalog?.images ?? [
+                catalog?.images.filter((img) => img.selectable !== false) ?? [
                   {
-                    id: "tongrobot/base:py310-torch2.4-cu121",
-                    label: "PyTorch 2.4 + CUDA 12.1 (VLA 推荐)",
+                    id: "mvp/g1-dev-base:1.0",
+                    label: "G1 开发者基础镜像 (1.03 GB · CPU-only · 路线 2 构建底座)",
                   },
                 ]
               ).map((img) => (
@@ -277,27 +398,30 @@ export default function DevContainerPanel() {
               ))}
             </select>
           </label>
-          <label
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              fontSize: 12,
-              height: 34,
-              cursor: "pointer",
-            }}
-          >
-            <input type="checkbox" checked={cGpu} onChange={(e) => setCGpu(e.target.checked)} />
-            <span>按需挂载 GPU（仅调试推理时勾选）</span>
-          </label>
+          {quota?.gpu_allowed && (
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12,
+                height: 34,
+                cursor: "pointer",
+              }}
+            >
+              <input type="checkbox" checked={cGpu} onChange={(e) => setCGpu(e.target.checked)} />
+              <span>挂载 GPU（仅调试推理时勾选）</span>
+            </label>
+          )}
           <div>
             <button
               type="submit"
               className="btn primary block"
               style={{ height: 34 }}
-              disabled={creating}
+              disabled={createDisabled}
+              title={createDisabledReason || undefined}
             >
-              {creating ? "正在拉起容器…" : "启动开发容器"}
+              {creating ? "正在拉起容器…" : createDisabledReason || "启动开发容器"}
             </button>
           </div>
         </form>
@@ -305,16 +429,28 @@ export default function DevContainerPanel() {
 
       {activeContainer && (
         <div className="panel">
-          <div className="panel-head" style={{ height: "auto", minHeight: 44, padding: "6px 12px", flexWrap: "wrap" }}>
+          <div
+            className="panel-head"
+            style={{ height: "auto", minHeight: 44, padding: "6px 12px", flexWrap: "wrap" }}
+          >
             <span className="mono" style={{ fontWeight: 600 }}>
               IDE · {activeContainer.name} ({activeContainer.id})
             </span>
             <span className="chip">{activeContainer.base_image_id}</span>
+            <span className="chip mono">
+              磁盘 {formatGb(activeContainer.disk_used_mb)} / {formatGb(activeContainer.disk_quota_mb)}
+            </span>
             <div className="sp" style={{ flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn primary"
                 style={{ height: 28, fontSize: 11.5 }}
+                disabled={activeContainer.disk_used_mb >= activeContainer.disk_quota_mb}
+                title={
+                  activeContainer.disk_used_mb >= activeContainer.disk_quota_mb
+                    ? "磁盘已满 100 GB，请先清理临时文件后再冻结"
+                    : undefined
+                }
                 onClick={() => {
                   setFName(fName || `${activeContainer.name}-v1`);
                   setFreezeOpen((v) => !v);
@@ -382,7 +518,7 @@ export default function DevContainerPanel() {
                   onChange={(e) => setFMode(e.target.value as PolicyMode)}
                 >
                   <option value="vla_with_sonic">模式 A：VLA (64+7+7) + 平台 SONIC</option>
-                  <option value="custom_wbc">模式 B：自定义全身 WBC</option>
+                  <option value="custom_wbc">模式 B：自定义全身 WBC（支持 .pt）</option>
                   <option value="vla_with_custom_wbc">模式 C：VLA + 自定义 WBC</option>
                 </select>
               </label>
@@ -486,13 +622,22 @@ export default function DevContainerPanel() {
             <p className="prepare-note">正在读取开发容器…</p>
           ) : containers.length === 0 ? (
             <p className="prepare-note">
-              暂无开发容器。在上方勾选目标机型与基础镜像启动容器，即可在网页中直接拖拽上传大包、编辑代码、<code>pip install</code> 并一键冻结发布。
+              暂无开发容器。在上方选择目标机型与基础镜像启动容器，即可在网页中直接流式上传 20 GB+ VLA 权重、编辑代码、<code>pip install</code> 并一键冻结发布。
             </p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {containers.map((c) => {
                 const isRunning = c.status === "RUNNING";
                 const isBusy = busyId === c.id;
+                const pct = Math.min(100, Math.round((c.disk_used_mb / Math.max(1, c.disk_quota_mb)) * 100));
+                const isDiskFull = c.disk_used_mb >= c.disk_quota_mb;
+                const isDiskWarn = !isDiskFull && c.disk_used_mb >= c.disk_warn_mb;
+                const barColor = isDiskFull
+                  ? "var(--danger)"
+                  : isDiskWarn
+                    ? "var(--warn)"
+                    : "var(--accent)";
+
                 return (
                   <div
                     key={c.id}
@@ -507,22 +652,53 @@ export default function DevContainerPanel() {
                       flexWrap: "wrap",
                     }}
                   >
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 260, flex: 1 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                         <strong>{c.name}</strong>
                         <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
                           {c.id}
                         </span>
-                        <span className={`pill ${isRunning ? "ok" : "warn"}`}>
+                        <span className={`pill ${isRunning ? "ok" : c.status === "ERROR" ? "danger" : "warn"}`}>
                           <span className="dot" />
                           {c.status}
                         </span>
                         <span className="chip">{c.robot_model}</span>
-                        {c.gpu_enabled && <span className="chip">GPU</span>}
+                        <span className="chip">{c.gpu_enabled ? "GPU" : "CPU-only"}</span>
                       </div>
                       <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                        镜像: {c.base_image_id} · 节点: {c.edge_b_host}
-                        {c.volume_path ? ` · 卷: ${c.volume_path}` : ""}
+                        镜像: {c.base_image_id} · 网关路由: {c.route_path || `/dev-env/${c.id}/`}
+                      </div>
+                      {/* 100 GB Disk Usage Bar */}
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, maxWidth: 360 }}>
+                        <div
+                          style={{
+                            flex: 1,
+                            height: 6,
+                            borderRadius: 999,
+                            background: "var(--surface-3)",
+                            overflow: "hidden",
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${pct}%`,
+                              height: "100%",
+                              background: barColor,
+                              transition: "width 0.2s ease",
+                            }}
+                          />
+                        </div>
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 11,
+                            color: isDiskFull ? "var(--danger)" : isDiskWarn ? "var(--warn)" : "var(--muted)",
+                            fontWeight: isDiskFull || isDiskWarn ? 600 : 400,
+                          }}
+                        >
+                          {formatGb(c.disk_used_mb)} / {formatGb(c.disk_quota_mb)}
+                          {isDiskFull ? "（已满·禁冻结）" : isDiskWarn ? "（>90GB 告警）" : ""}
+                        </span>
                       </div>
                     </div>
 
@@ -549,7 +725,7 @@ export default function DevContainerPanel() {
                         <button
                           type="button"
                           className="btn primary"
-                          disabled={isBusy}
+                          disabled={isBusy || atUserRunningLimit || atGlobalLimit}
                           onClick={() => void handleResume(c.id)}
                         >
                           唤醒容器
@@ -557,9 +733,9 @@ export default function DevContainerPanel() {
                       )}
                       <button
                         type="button"
-                        className="btn"
+                        className="btn danger"
                         disabled={isBusy}
-                        onClick={() => void handleDestroy(c.id)}
+                        onClick={() => setConfirmDestroy(c)}
                       >
                         销毁
                       </button>

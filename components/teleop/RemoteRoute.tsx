@@ -584,6 +584,7 @@ export default function RemoteRoute({
           stationId={stationId}
           agreed={agreed}
           busy={busy}
+          simVerified={isStationSimVerified}
           onSelect={setStationId}
           onAgree={setAgreed}
           onStart={() => void startSession()}

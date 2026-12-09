@@ -416,20 +416,31 @@ export default function StationsPage() {
 
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
                     {!isMine ? (
-                      <button
-                        type="button"
-                        className="btn primary block"
-                        disabled={!isReady || isOccupiedByOther || isBusy}
-                        onClick={() => void onAllocateAndSim(st.id)}
-                      >
-                        {isBusy
-                          ? "正在分配工位…"
-                          : isOccupiedByOther
-                            ? `工位已被 ${alloc?.holder} 占用`
-                            : !isReady
-                              ? "B 端未就绪（请先点击右上角「检查就绪」）"
-                              : "分配工位并进入云仿真"}
-                      </button>
+                      <>
+                        {simVerified && r?.bOnline && st.opsStatus === "READY" && !isOccupiedByOther && (
+                          <Link
+                            className="btn primary block"
+                            style={{ textAlign: "center" }}
+                            href={`/m/workspace?route=real&station=${encodeURIComponent(st.id)}`}
+                          >
+                            已通过云仿真验收 · 直接进入真机测试 →
+                          </Link>
+                        )}
+                        <button
+                          type="button"
+                          className={`btn ${simVerified ? "" : "primary"} block`}
+                          disabled={!isReady || isOccupiedByOther || isBusy}
+                          onClick={() => void onAllocateAndSim(st.id)}
+                        >
+                          {isBusy
+                            ? "正在分配工位…"
+                            : isOccupiedByOther
+                              ? `工位已被 ${alloc?.holder} 占用`
+                              : !isReady
+                                ? "B 端未就绪（请先点击右上角「检查就绪」）"
+                                : "分配工位并进入云仿真"}
+                        </button>
+                      </>
                     ) : (
                       <>
                         <div style={{ display: "flex", gap: 8 }}>

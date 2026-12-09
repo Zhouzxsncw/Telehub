@@ -1,19 +1,26 @@
 """
-TeleHub v2.1 云端开发容器管理 API 与 `/dev-proxy/{container_id}/*` 鉴权反向代理（HTTP + WebSocket）
+TeleHub v2.2 云端开发容器管理 API、Nginx `auth_request` 鉴权端点与全流式 `/dev-env/{container_id}/*` 反代
+- 支持 20 GB+ VLA 权重零内存缓冲流式传输（FastAPI StreamingResponse + Nginx auth_request 双模一步到位）
+- 统一经 B 端单网关 (:8770) `/dev-env/<container_id>/*` 转发并注入 `X-TeleHub-Dev-Token`
+- 保留 `/dev-proxy/{container_id}/*` 别名兼容旧链接
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+import re
+from typing import AsyncIterator, Optional
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import RedirectResponse, StreamingResponse
 import httpx
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 import websockets
 
 from ..auth import AuthUser, get_current_user, require_non_viewer, resolve_user_from_token
-from ..dev_container_manager import dev_container_manager
+from ..dev_container_manager import DevProxyTarget, dev_container_manager
 from ..resource_manager import ResourceError
 from .artifacts import _policy_to_dict
 
@@ -32,11 +39,13 @@ _HOP_BY_HOP_HEADERS = {
     "content-length",
 }
 
+_DEV_URI_RE = re.compile(r"^/(?:dev-env|dev-proxy)/([a-zA-Z0-9_-]+)(?:/|$)")
+
 
 class DevContainerCreateRequest(BaseModel):
     name: str = ""
     robot_model: str = "g1_dex3"
-    base_image_id: str = "tongrobot/base:py310-torch2.4-cu121"
+    base_image_id: str = "mvp/g1-dev-base:1.0"
     gpu_enabled: bool = False
 
 
@@ -53,10 +62,33 @@ def _raise_err(exc: ResourceError) -> None:
     raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message})
 
 
+def _extract_user_for_proxy(request: Request, original_uri: Optional[str] = None) -> AuthUser:
+    raw: Optional[str] = None
+    auth_hdr = request.headers.get("authorization", "")
+    if auth_hdr.lower().startswith("bearer "):
+        raw = auth_hdr[7:].strip()
+    if not raw:
+        raw = request.query_params.get("token")
+    if not raw and original_uri:
+        qs = parse_qs(urlsplit(original_uri).query)
+        vals = qs.get("token")
+        if vals:
+            raw = vals[0]
+    if not raw:
+        raw = request.cookies.get("telehub_token")
+    user = resolve_user_from_token(raw)
+    if user is None:
+        raise HTTPException(status_code=401, detail={"code": "UNAUTHORIZED", "message": "请先登录 TeleHub"})
+    return user
+
+
+# ==================== REST 管理 API ====================
+
+
 @router.get("/api/dev-containers")
 async def list_dev_containers(user: AuthUser = Depends(get_current_user)) -> dict:
-    items = await dev_container_manager.list_containers(user)
-    return {"items": items}
+    items, quota = await dev_container_manager.list_containers(user)
+    return {"items": items, "quota": quota}
 
 
 @router.post("/api/dev-containers")
@@ -74,7 +106,51 @@ async def create_dev_container(
         )
     except ResourceError as exc:
         _raise_err(exc)
-    return {"ok": True, "container": container}
+    return {"ok": True, "container": container, "quota": dev_container_manager.get_quota_summary(user)}
+
+
+@router.post("/api/dev-containers/reconcile")
+async def reconcile_dev_containers(user: AuthUser = Depends(require_non_viewer)) -> dict:
+    summary = await dev_container_manager.reconcile_with_edge_b()
+    return {"ok": True, **summary}
+
+
+@router.get("/api/dev-containers/_auth")
+async def nginx_auth_request(
+    request: Request,
+    container_id: Optional[str] = None,
+) -> Response:
+    """
+    A 端 Nginx `auth_request` 专用零开销鉴权接口（面向 20 GB+ VLA 权重流式直传）：
+    - Nginx 透传 `X-Original-URI: /dev-env/<container_id>/...` 与浏览器 Cookie/Authorization
+    - 校验通过后返回 200 及响应头：
+      - `X-TeleHub-Dev-Upstream`: http://<edge_b_host>:8770
+      - `X-TeleHub-Dev-Token`: <container_access_token>
+      - `X-TeleHub-Dev-Container`: <container_id>
+    """
+    orig_uri = request.headers.get("x-original-uri") or ""
+    cid = container_id
+    if not cid and orig_uri:
+        m = _DEV_URI_RE.match(urlsplit(orig_uri).path)
+        if m:
+            cid = m.group(1)
+    if not cid:
+        raise HTTPException(status_code=400, detail={"code": "MISSING_CONTAINER_ID", "message": "缺少 container_id"})
+
+    user = _extract_user_for_proxy(request, orig_uri)
+    try:
+        target = dev_container_manager.resolve_proxy_target(cid, user)
+    except ResourceError as exc:
+        _raise_err(exc)
+
+    return Response(
+        status_code=200,
+        headers={
+            "X-TeleHub-Dev-Upstream": target.upstream_http_base,
+            "X-TeleHub-Dev-Token": target.access_token,
+            "X-TeleHub-Dev-Container": target.container_id,
+        },
+    )
 
 
 @router.post("/api/dev-containers/{container_id}/start")
@@ -86,7 +162,7 @@ async def resume_dev_container(
         container = await dev_container_manager.resume_container(container_id, user)
     except ResourceError as exc:
         _raise_err(exc)
-    return {"ok": True, "container": container}
+    return {"ok": True, "container": container, "quota": dev_container_manager.get_quota_summary(user)}
 
 
 @router.post("/api/dev-containers/{container_id}/stop")
@@ -95,10 +171,10 @@ async def stop_dev_container(
     user: AuthUser = Depends(require_non_viewer),
 ) -> dict:
     try:
-        container = await dev_container_manager.stop_container(container_id, user, destroy_volume=False)
+        container = await dev_container_manager.stop_container(container_id, user)
     except ResourceError as exc:
         _raise_err(exc)
-    return {"ok": True, "container": container}
+    return {"ok": True, "container": container, "quota": dev_container_manager.get_quota_summary(user)}
 
 
 @router.delete("/api/dev-containers/{container_id}")
@@ -107,10 +183,10 @@ async def destroy_dev_container(
     user: AuthUser = Depends(require_non_viewer),
 ) -> dict:
     try:
-        container = await dev_container_manager.stop_container(container_id, user, destroy_volume=True)
+        container = await dev_container_manager.destroy_container(container_id, user)
     except ResourceError as exc:
         _raise_err(exc)
-    return {"ok": True, "container": container}
+    return {"ok": True, "container": container, "quota": dev_container_manager.get_quota_summary(user)}
 
 
 @router.post("/api/dev-containers/{container_id}/freeze")
@@ -120,9 +196,9 @@ async def freeze_dev_container(
     request: Request,
     user: AuthUser = Depends(require_non_viewer),
 ) -> dict:
-    scheme = request.url.scheme or "http"
-    host = request.headers.get("host", "localhost:8000")
-    base_http = f"{scheme}://{host}"
+    scheme = "https" if request.url.scheme == "https" else "http"
+    host = request.headers.get("host", "127.0.0.1:8000")
+    public_base_url = f"{scheme}://{host}"
     try:
         art, job = await dev_container_manager.freeze_and_validate(
             container_id=container_id,
@@ -132,8 +208,8 @@ async def freeze_dev_container(
             policy_mode=req.policy_mode,
             entrypoint=req.entrypoint,
             scene_artifact_id=req.scene_artifact_id,
-            steps=req.steps,
-            public_base_url=base_http,
+            steps=max(5, min(req.steps, 500)),
+            public_base_url=public_base_url,
         )
     except ResourceError as exc:
         _raise_err(exc)
@@ -148,37 +224,71 @@ async def freeze_dev_container(
     }
 
 
-# ==================== 鉴权反向代理：/dev-proxy/{container_id}/* ====================
+# ==================== 全流式鉴权反代：/dev-env/{container_id}/* ====================
 
 
-async def _proxy_http(container_id: str, subpath: str, request: Request, user: AuthUser) -> Response:
+def _build_upstream_url(target: DevProxyTarget, subpath: str, query: str, is_ws: bool = False) -> str:
+    base = target.upstream_ws_base if is_ws else target.upstream_http_base
+    clean_sub = subpath.lstrip("/")
+    if target.route_path:
+        prefix = target.route_path.rstrip("/")
+        path = f"{prefix}/{clean_sub}" if clean_sub else f"{prefix}/"
+    else:
+        path = f"/{clean_sub}" if clean_sub else "/"
+    return f"{base}{path}" + (f"?{query}" if query else "")
+
+
+async def _request_body_stream(request: Request) -> AsyncIterator[bytes]:
+    async for chunk in request.stream():
+        if chunk:
+            yield chunk
+
+
+async def _proxy_http_streaming(
+    container_id: str,
+    subpath: str,
+    request: Request,
+    mount_prefix: str = "/dev-env",
+) -> Response:
+    user = _extract_user_for_proxy(request)
     try:
-        edge_b_host, ide_port = dev_container_manager.resolve_proxy_target(container_id, user)
+        target = dev_container_manager.resolve_proxy_target(container_id, user)
     except ResourceError as exc:
         _raise_err(exc)
 
-    target_path = f"/{subpath.lstrip('/')}" if subpath else "/"
-    query = request.url.query
-    upstream_url = f"http://{edge_b_host}:{ide_port}{target_path}" + (f"?{query}" if query else "")
+    upstream_url = _build_upstream_url(target, subpath, request.url.query, is_ws=False)
 
     fwd_headers = {
-        k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS and k.lower() != "cookie"
+        k: v
+        for k, v in request.headers.items()
+        if k.lower() not in _HOP_BY_HOP_HEADERS and k.lower() != "cookie"
     }
-    fwd_headers["X-Forwarded-Prefix"] = f"/dev-proxy/{container_id}"
-    body = await request.body()
+    fwd_headers["X-Forwarded-Prefix"] = f"{mount_prefix}/{container_id}"
+    if target.access_token:
+        fwd_headers["X-TeleHub-Dev-Token"] = target.access_token
 
+    has_body = request.method.upper() not in ("GET", "HEAD", "OPTIONS")
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=10.0, read=None, write=None, pool=10.0),
+        follow_redirects=False,
+        trust_env=False,
+    )
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False, trust_env=False) as client:
-            upstream_resp = await client.request(
-                method=request.method,
-                url=upstream_url,
-                headers=fwd_headers,
-                content=body if body else None,
-            )
+        upstream_req = client.build_request(
+            method=request.method,
+            url=upstream_url,
+            headers=fwd_headers,
+            content=_request_body_stream(request) if has_body else None,
+        )
+        upstream_resp = await client.send(upstream_req, stream=True)
     except Exception as exc:
+        await client.aclose()
         raise HTTPException(
             status_code=502,
-            detail={"code": "IDE_UNREACHABLE", "message": f"无法连接开发容器 IDE ({edge_b_host}:{ide_port})：{exc}"},
+            detail={
+                "code": "IDE_UNREACHABLE",
+                "message": f"无法连接 B 端开发容器网关 ({target.upstream_http_base})：{exc}",
+            },
         )
 
     resp_headers: dict[str, str] = {}
@@ -186,64 +296,46 @@ async def _proxy_http(container_id: str, subpath: str, request: Request, user: A
         kl = k.lower()
         if kl in _HOP_BY_HOP_HEADERS or kl in ("x-frame-options", "content-encoding"):
             continue
-        if kl == "location" and v.startswith("/"):
-            resp_headers[k] = f"/dev-proxy/{container_id}{v}"
+        if kl == "location" and v.startswith("/") and not v.startswith(f"{mount_prefix}/{container_id}"):
+            resp_headers[k] = f"{mount_prefix}/{container_id}{v}"
         else:
             resp_headers[k] = v
 
-    return Response(
-        content=upstream_resp.content,
+    async def _cleanup() -> None:
+        await upstream_resp.aclose()
+        await client.aclose()
+
+    return StreamingResponse(
+        content=upstream_resp.aiter_bytes(chunk_size=256 * 1024),
         status_code=upstream_resp.status_code,
         headers=resp_headers,
-        media_type=upstream_resp.headers.get("content-type"),
+        background=BackgroundTask(_cleanup),
     )
 
 
-@router.api_route(
-    "/dev-proxy/{container_id}",
-    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
-)
-async def dev_proxy_root(
-    container_id: str,
-    request: Request,
-    user: AuthUser = Depends(get_current_user),
-) -> Response:
-    return await _proxy_http(container_id, "", request, user)
-
-
-@router.api_route(
-    "/dev-proxy/{container_id}/{subpath:path}",
-    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
-)
-async def dev_proxy_path(
-    container_id: str,
-    subpath: str,
-    request: Request,
-    user: AuthUser = Depends(get_current_user),
-) -> Response:
-    return await _proxy_http(container_id, subpath, request, user)
-
-
-@router.websocket("/dev-proxy/{container_id}/{subpath:path}")
-async def dev_proxy_ws(websocket: WebSocket, container_id: str, subpath: str) -> None:
+async def _proxy_ws_impl(websocket: WebSocket, container_id: str, subpath: str) -> None:
     raw_token = websocket.query_params.get("token") or websocket.cookies.get("telehub_token")
     user = resolve_user_from_token(raw_token)
     if user is None:
         await websocket.close(code=4001, reason="Unauthorized")
         return
     try:
-        edge_b_host, ide_port = dev_container_manager.resolve_proxy_target(container_id, user)
+        target = dev_container_manager.resolve_proxy_target(container_id, user)
     except ResourceError:
         await websocket.close(code=4003, reason="Forbidden or container not running")
         return
 
     await websocket.accept()
-    target_path = f"/{subpath.lstrip('/')}" if subpath else "/"
-    query = websocket.url.query
-    upstream_url = f"ws://{edge_b_host}:{ide_port}{target_path}" + (f"?{query}" if query else "")
+    upstream_url = _build_upstream_url(target, subpath, websocket.url.query, is_ws=True)
+    extra_headers = {"X-TeleHub-Dev-Token": target.access_token} if target.access_token else None
 
     try:
-        async with websockets.connect(upstream_url, max_size=4 * 1024 * 1024, proxy=None) as up_ws:
+        async with websockets.connect(
+            upstream_url,
+            max_size=16 * 1024 * 1024,
+            proxy=None,
+            additional_headers=extra_headers,
+        ) as up_ws:
             async def c2u() -> None:
                 try:
                     while True:
@@ -279,3 +371,50 @@ async def dev_proxy_ws(websocket: WebSocket, container_id: str, subpath: str) ->
             await websocket.close()
         except Exception:
             pass
+
+
+# ---- Primary Scheme B routes: /dev-env/{container_id}/* ----
+
+@router.api_route(
+    "/dev-env/{container_id}",
+    methods=["GET", "HEAD"],
+)
+async def dev_env_root_redirect(container_id: str, request: Request) -> Response:
+    qs = f"?{request.url.query}" if request.url.query else "?folder=/workspace"
+    return RedirectResponse(url=f"/dev-env/{container_id}/{qs}", status_code=307)
+
+
+@router.api_route(
+    "/dev-env/{container_id}/{subpath:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+)
+async def dev_env_path(container_id: str, subpath: str, request: Request) -> Response:
+    return await _proxy_http_streaming(container_id, subpath, request, mount_prefix="/dev-env")
+
+
+@router.websocket("/dev-env/{container_id}/{subpath:path}")
+async def dev_env_ws(websocket: WebSocket, container_id: str, subpath: str) -> None:
+    await _proxy_ws_impl(websocket, container_id, subpath)
+
+
+# ---- Backward-compatible alias: /dev-proxy/{container_id}/* ----
+
+@router.api_route(
+    "/dev-proxy/{container_id}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+)
+async def dev_proxy_root(container_id: str, request: Request) -> Response:
+    return await _proxy_http_streaming(container_id, "", request, mount_prefix="/dev-proxy")
+
+
+@router.api_route(
+    "/dev-proxy/{container_id}/{subpath:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+)
+async def dev_proxy_path(container_id: str, subpath: str, request: Request) -> Response:
+    return await _proxy_http_streaming(container_id, subpath, request, mount_prefix="/dev-proxy")
+
+
+@router.websocket("/dev-proxy/{container_id}/{subpath:path}")
+async def dev_proxy_ws(websocket: WebSocket, container_id: str, subpath: str) -> None:
+    await _proxy_ws_impl(websocket, container_id, subpath)

@@ -1,0 +1,20 @@
+# 在边缘节点 B（4090 PC）一键拉起统一开发容器网关 (:8770)
+# 前置：先执行 ./setup-b-firewall.sh 创建固定网段 telehub-dev-net 并配置隔离规则
+services:
+  dev-gateway:
+    image: nginx:1.27-alpine
+    container_name: telehub-dev-gateway
+    restart: unless-stopped
+    ports:
+      # 建议绑定到 B 端内网 IP（如 "10.151.46.187:8770:8770"），严禁暴露公网
+      - "8770:8770"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - telehub-dev-net
+
+networks:
+  telehub-dev-net:
+    external: true

@@ -36,7 +36,7 @@ async def proxy_control_ws(
         resource_manager.mark_sim_session_status(session_id, SessionStatus.LIVE)
 
     try:
-        async with websockets.connect(upstream_url, max_size=262144) as edge_ws:
+        async with websockets.connect(upstream_url, max_size=262144, proxy=None) as edge_ws:
             sent_at: dict[int, float] = {}
 
             async def browser_to_b() -> None:
@@ -136,7 +136,7 @@ async def proxy_video_ws(browser_ws: WebSocket, ws_session: ActiveWsSession, cam
         f"?session_id={ws_session.session_id}&cam={cam}"
     )
     try:
-        async with websockets.connect(upstream_url, max_size=4 * 1024 * 1024) as edge_ws:
+        async with websockets.connect(upstream_url, max_size=4 * 1024 * 1024, proxy=None) as edge_ws:
             async def b_to_browser() -> None:
                 try:
                     async for raw in edge_ws:

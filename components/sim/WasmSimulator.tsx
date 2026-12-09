@@ -754,77 +754,142 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
           {canControl && (
             <section className="wasm-sim-arm-help" aria-label="输入与策略状态">
               <strong>
+                <span
+                  className="wasm-sim-hud-dot"
+                  data-active={
+                    inputHud.padConnected ? inputHud.deadman : directKeyboard || inputHud.deadman
+                  }
+                />
                 {inputHud.padConnected
                   ? inputHud.deadman
-                    ? "🎮 手柄已激活 (RT 按下)"
-                    : "🎮 手柄已连接 · 按住 RT 控制行走"
+                    ? "手柄激活 · RT 已按住"
+                    : "手柄已连接 · 按住 RT 行走"
                   : directKeyboard
-                    ? "⌨️ 键盘直控 · WASD 平移 · Q/E 转向"
-                    : "⌨️ 键盘死人开关 · Shift + WASD 平移 · Q/E 转向"}
+                    ? "键盘直控 · WASD 移动 · Q/E 转向"
+                    : "键盘控制 · Shift + WASD · Q/E 转向"}
               </strong>
-              <p>
-                目标速度：vx {inputHud.vx.toFixed(2)} · vy {inputHud.vy.toFixed(2)} · wz{" "}
+              <p className="wasm-sim-hud-vel">
+                vx {inputHud.vx.toFixed(2)} · vy {inputHud.vy.toFixed(2)} · wz{" "}
                 {inputHud.wz.toFixed(2)}
               </p>
               {canControlArms && (
-                <>
-                  <p style={{ marginTop: 4 }}>
-                    手臂微调：<b>{selectedArm.side === "left" ? "左臂" : "右臂"}</b> ·{" "}
-                    {armJointLabels[selectedArm.joint]}
-                    {armState ? ` (${armState.angle.toFixed(2)} rad)` : ""}
-                  </p>
-                  <p>1–7 选关节 · J/L 换臂 · [ / ] 调角 · 0 归零 · Esc 复位</p>
-                </>
+                <p className="wasm-sim-hud-arm">
+                  {selectedArm.side === "left" ? "左臂" : "右臂"} ·{" "}
+                  {armJointLabels[selectedArm.joint]}
+                  {armState ? ` ${armState.angle.toFixed(2)} rad` : ""} · 1–7 选轴 · J/L 换臂 · [/] 调角 · 0 归零
+                </p>
               )}
             </section>
           )}
-          <div className="wasm-sim-view-help">拖动旋转 · 滚轮缩放 · 右键拖动平移</div>
+          <div className="wasm-sim-view-help">左键旋转 · 滚轮缩放 · 右键平移</div>
         </section>
 
         <aside className="wasm-sim-panel" aria-label="仿真控制与本地策略">
           <div className="wasm-sim-panel-title">
-            <h3>本地沙盒控制</h3>
+            <h3>沙盒控制</h3>
             <span className="wasm-sim-state" data-running={Boolean(status?.running)}>
               <i />
               {stateLabel}
             </span>
           </div>
 
-          <div className="wasm-sim-selection">
-            <label htmlFor="robot-model">机器人模型</label>
-            <select
-              id="robot-model"
-              value={robotModel}
-              disabled={loading}
-              onChange={(event) => {
-                setSelectedAssetId("");
-                command({ type: "reset" });
-                load(null, event.target.value as RobotModel, null);
-              }}
-            >
-              <option value="g1-full">G1 · 43 轴（内置 ONNX 行走策略）</option>
-              <option value="g1-body">G1 · 29 轴（内置 ONNX 行走策略）</option>
-              <option value="go2">Go2 · 四足机器人（12 轴）</option>
-              <option value="h1">H1 · 人形机器人（19 轴）</option>
-            </select>
+          {/* Card 1: Playback & Harness */}
+          <div className="wasm-sim-card">
+            <div className="wasm-sim-card-head">
+              <span className="wasm-sim-card-title">运行控制</span>
+              <span className="wasm-sim-meta-val" data-tone={status?.harness ? "warn" : "ok"}>
+                {status ? (status.harness ? "保护绳：挂起" : "保护绳：已放开") : "—"}
+              </span>
+            </div>
+            <div className="wasm-sim-controls">
+              <button
+                type="button"
+                className={`wasm-sim-btn full ${status?.harness ? "primary" : "warn-soft"}`}
+                disabled={!canControl || !scene?.supportsHarness}
+                onClick={() => {
+                  command({ type: "toggle-harness" });
+                  if (status?.harness) viewport.current?.focus({ preventScroll: true });
+                }}
+              >
+                {status?.harness ? "放开保护绳 · 开始行走" : "挂上保护绳"}
+              </button>
+              <button
+                type="button"
+                className="wasm-sim-btn"
+                disabled={!canControl}
+                onClick={() => {
+                  shouldRun.current = !shouldRun.current;
+                  command({ type: "run", running: shouldRun.current && !document.hidden });
+                }}
+              >
+                {status?.running ? "⏸ 暂停" : "▶ 继续"}
+              </button>
+              <button
+                type="button"
+                className="wasm-sim-btn"
+                disabled={!canControl}
+                onClick={() => command({ type: "reset" })}
+              >
+                ↺ 复位
+              </button>
+            </div>
+            <label className="wasm-sim-checkbox">
+              <input
+                type="checkbox"
+                checked={directKeyboard}
+                onChange={(e) => setDirectKeyboard(e.target.checked)}
+              />
+              <span>免按 Shift 直接 WASD 控制</span>
+            </label>
+          </div>
 
-            <label htmlFor="local-wbc-policy">浏览器本地 WBC 策略（ONNX Runtime Web）</label>
-            <select
-              id="local-wbc-policy"
-              value={selectedPolicyId}
-              disabled={loading || !canControl}
-              onChange={(event) => applyPolicySelection(event.target.value, localPolicies)}
-            >
-              {scene?.g1 && (
-                <option value={BUILTIN_POLICY_ID}>内置 G1 速度策略 (policy.onnx · 50Hz)</option>
-              )}
-              <option value={LOCAL_PD_ID}>纯本地 PD 站立（无神经网络）</option>
-              {modelPolicies.map((p) => (
-                <option key={p.id} value={p.id}>
-                  本地上传 · {p.name} ({(p.sizeBytes / 1024 / 1024).toFixed(1)} MB)
-                </option>
-              ))}
-            </select>
+          {/* Card 2: Model & Local ONNX Policy */}
+          <div className="wasm-sim-card">
+            <div className="wasm-sim-card-head">
+              <span className="wasm-sim-card-title">机型与 WBC 策略</span>
+              <Link className="wasm-sim-card-link" href="/m/guide?tab=local-policy">
+                契约 / .pt 导出 ↗
+              </Link>
+            </div>
+
+            <div className="wasm-sim-field">
+              <label htmlFor="robot-model">机器人模型</label>
+              <select
+                id="robot-model"
+                value={robotModel}
+                disabled={loading}
+                onChange={(event) => {
+                  setSelectedAssetId("");
+                  command({ type: "reset" });
+                  load(null, event.target.value as RobotModel, null);
+                }}
+              >
+                <option value="g1-full">G1 · 43 轴 (内置 ONNX)</option>
+                <option value="g1-body">G1 · 29 轴 (内置 ONNX)</option>
+                <option value="go2">Go2 · 12 轴四足</option>
+                <option value="h1">H1 · 19 轴人形</option>
+              </select>
+            </div>
+
+            <div className="wasm-sim-field">
+              <label htmlFor="local-wbc-policy">本地策略 (ONNX Runtime Web)</label>
+              <select
+                id="local-wbc-policy"
+                value={selectedPolicyId}
+                disabled={loading || !canControl}
+                onChange={(event) => applyPolicySelection(event.target.value, localPolicies)}
+              >
+                {scene?.g1 && (
+                  <option value={BUILTIN_POLICY_ID}>内置 G1 速度策略 (50Hz)</option>
+                )}
+                <option value={LOCAL_PD_ID}>纯本地 PD 站立</option>
+                {modelPolicies.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({(p.sizeBytes / 1024 / 1024).toFixed(1)} MB)
+                  </option>
+                ))}
+              </select>
+            </div>
 
             <div className="wasm-sim-inline-actions">
               <input
@@ -840,58 +905,77 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
               />
               <button
                 type="button"
-                className="wasm-sim-mini-btn"
+                className="wasm-sim-btn compact"
                 disabled={loading || !canControl}
                 onClick={() => policyFileInput.current?.click()}
-                title="支持上传 .zip/.tar.gz（含 policy.onnx + deploy.yaml 自动重映射关节序）或单个 .onnx（仅存浏览器 IndexedDB，≤50MB）"
+                title="上传 .onnx 或包含 policy.onnx + deploy.yaml 的 .zip / .tar.gz（≤50MB）"
               >
-                + 上传 .onnx / .tar.gz
+                + 导入策略 (.onnx / .tar.gz)
               </button>
               {selectedPolicyId !== BUILTIN_POLICY_ID && selectedPolicyId !== LOCAL_PD_ID && (
                 <button
                   type="button"
-                  className="wasm-sim-mini-btn danger"
+                  className="wasm-sim-btn compact danger"
+                  style={{ flex: "0 0 auto" }}
                   onClick={() => void handleDeleteSelectedPolicy()}
                 >
-                  删除该策略
+                  删除
                 </button>
               )}
             </div>
 
-            <p className="wasm-sim-hint">
-              推荐打包 <code>policy.onnx + deploy.yaml</code>（<code>.zip/.tar.gz</code>）自动重映射关节序；本地浏览器仅支持 <code>.onnx</code>，若为 PyTorch <code>.pt</code> 权重可改传云端或先导出。{" "}
-              <Link
-                href="/m/guide?tab=local-wasm"
-                style={{ color: "var(--accent-strong)", textDecoration: "underline", fontWeight: 500 }}
+            <div className="wasm-sim-meta-row">
+              <span>策略状态</span>
+              <span
+                className="wasm-sim-meta-val"
+                data-tone={
+                  status?.policyMode === "onnx" && status.policyState === "ready"
+                    ? "ok"
+                    : status?.policyState === "error"
+                      ? "warn"
+                      : undefined
+                }
+                title={status?.policyName}
               >
-                查看本地适配契约与 .pt 转 .onnx 脚本 →
-              </Link>
-            </p>
+                {status?.policyMode === "onnx"
+                  ? status.policyState === "ready"
+                    ? `ONNX 就绪 · ${status.policyName}`
+                    : status.policyState === "loading"
+                      ? "加载 ONNX 中…"
+                      : "异常（已回退 PD）"
+                  : "本地 PD 站立"}
+              </span>
+            </div>
+
             {scene?.customRobotNotice && (
-              <p className="wasm-sim-hint" role="alert">
+              <p className="wasm-sim-alert warn" role="alert">
                 {scene.customRobotNotice}
               </p>
             )}
-
-            {!scene?.g1 && !loading && (
-              <p className="wasm-sim-hint">
-                当前机型默认运行本地 PD 站立；如需行走可点击上方上传适配该机型的 .onnx + deploy.yaml。
-              </p>
-            )}
             {policyError && (
-              <p className="wasm-sim-hint" role="alert">
-                策略错误：{policyError}
+              <p className="wasm-sim-alert" role="alert">
+                {policyError}
               </p>
             )}
+          </div>
 
-            <label htmlFor="stored-asset-select">从「资产与策略库」加载场景</label>
+          {/* Card 3: Scene Selection */}
+          <div className="wasm-sim-card">
+            <div className="wasm-sim-card-head">
+              <span className="wasm-sim-card-title">仿真场景</span>
+              <Link className="wasm-sim-card-link" href="/m/guide?tab=local-scene">
+                场景契约 ↗
+              </Link>
+            </div>
+
             <select
               id="stored-asset-select"
+              aria-label="从资产库选择场景"
               value={selectedAssetId}
               disabled={loading}
               onChange={(event) => handleSelectStoredAsset(event.target.value)}
             >
-              <option value="">默认内置场景 ({robotLabel})</option>
+              <option value="">默认场景 ({robotLabel})</option>
               <option value={BUILTIN_ROBOT.id}>[内置] {BUILTIN_ROBOT.name}</option>
               <option value={BUILTIN_SCENE.id}>[内置] {BUILTIN_SCENE.name}</option>
               {storedAssets.map((asset) => (
@@ -901,155 +985,124 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
               ))}
             </select>
 
-            <label className="wasm-sim-checkbox">
+            <div className="wasm-sim-inline-actions">
               <input
-                type="checkbox"
-                checked={directKeyboard}
-                onChange={(e) => setDirectKeyboard(e.target.checked)}
+                ref={fileInput}
+                aria-label="选择场景文件"
+                type="file"
+                accept=".xml,.zip,.mjz,.tar.gz,.tgz"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) {
+                    setSelectedAssetId("");
+                    load(file, robotModel, null);
+                  }
+                  event.target.value = "";
+                }}
               />
-              <span>无手柄时键盘免按 Shift 直接控制 WASD</span>
-            </label>
-          </div>
-
-          <div className="wasm-sim-controls">
-            <button
-              type="button"
-              className="wasm-sim-primary"
-              disabled={!canControl}
-              onClick={() => {
-                shouldRun.current = !shouldRun.current;
-                command({ type: "run", running: shouldRun.current && !document.hidden });
-              }}
-            >
-              {status?.running ? "⏸ 暂停" : "▶ 继续"}
-            </button>
-            <button
-              type="button"
-              disabled={!canControl}
-              onClick={() => command({ type: "reset" })}
-            >
-              ↺ 复位
-            </button>
-            <button
-              type="button"
-              className="wasm-sim-harness"
-              disabled={!canControl || !scene?.supportsHarness}
-              onClick={() => {
-                command({ type: "toggle-harness" });
-                if (status?.harness) viewport.current?.focus({ preventScroll: true });
-              }}
-            >
-              {status?.harness ? "放开保护绳（开始行走）" : "挂上保护绳"}
-            </button>
-          </div>
-
-          <div className="wasm-sim-controls">
-            <input
-              ref={fileInput}
-              aria-label="选择场景文件"
-              type="file"
-              accept=".xml,.zip,.mjz,.tar.gz,.tgz"
-              hidden
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) {
+              <button
+                type="button"
+                className="wasm-sim-btn compact"
+                onClick={() => fileInput.current?.click()}
+                title="导入 MJCF .xml、.zip 或 .tar.gz（≤50MB；纯环境包自动挂载标准 G1）"
+              >
+                导入本地场景
+              </button>
+              <button
+                type="button"
+                className="wasm-sim-btn compact"
+                onClick={() => {
                   setSelectedAssetId("");
-                  load(file, robotModel, null);
-                }
-                event.target.value = "";
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => fileInput.current?.click()}
-              title="导入 MJCF .xml、.zip 或 .tar.gz（≤50MB；纯环境包将自动挂载平台机器人本体）"
-            >
-              打开本地场景
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedAssetId("");
-                load(null, robotModel, null);
-              }}
-            >
-              恢复默认场景
-            </button>
+                  load(null, robotModel, null);
+                }}
+              >
+                恢复默认
+              </button>
+            </div>
+
+            <div className="wasm-sim-meta-row" data-testid="scene-name">
+              <span>当前场景</span>
+              <span className="wasm-sim-meta-val" title={sceneName}>
+                {loading ? "编译场景中…" : sceneName}
+              </span>
+            </div>
+
+            {error && scene && (
+              <p className="wasm-sim-alert" role="alert">
+                场景加载失败：{error}
+              </p>
+            )}
           </div>
 
-          <p className="wasm-sim-hint" data-testid="scene-name">
-            {loading ? "正在编译场景…" : `当前场景：${sceneName}`}
-          </p>
-          {error && scene && (
-            <p className="wasm-sim-hint" role="alert">
-              场景加载失败，已保留当前场景。{error}
-            </p>
-          )}
-          <p className="wasm-sim-hint">
-            策略状态：
-            {status?.policyMode === "onnx"
-              ? status.policyState === "ready"
-                ? `ONNX 就绪 · ${status.policyName}`
-                : status.policyState === "loading"
-                  ? "正在加载 ONNX Runtime Web…"
-                  : "ONNX 异常（已回退 PD）"
-              : "本地 PD 站立"}
-          </p>
+          {/* Card 4: Compact 2-Column Telemetry Grid */}
+          <div className="wasm-sim-card">
+            <div className="wasm-sim-card-head">
+              <span className="wasm-sim-card-title">实时遥测</span>
+              <span className="wasm-sim-meta-val" style={{ fontSize: 10.5 }}>
+                接触点 {status?.contacts ?? "—"}
+              </span>
+            </div>
+            <dl className="wasm-sim-telemetry">
+              <div className="wasm-sim-metric">
+                <dt>仿真时间</dt>
+                <dd data-testid="sim-time">
+                  {status?.time.toFixed(1) ?? "—"} <small>s</small>
+                </dd>
+              </div>
+              <div className="wasm-sim-metric">
+                <dt>推理耗时</dt>
+                <dd>
+                  {status?.policyMode === "onnx" && status.policyState === "ready"
+                    ? status.inferMs.toFixed(1)
+                    : "—"}{" "}
+                  <small>ms</small>
+                </dd>
+              </div>
+              <div className="wasm-sim-metric">
+                <dt>基座高度</dt>
+                <dd data-testid="pelvis-height">
+                  {scene?.supportsHarness ? (status?.pelvisHeight.toFixed(2) ?? "—") : "—"}{" "}
+                  <small>m</small>
+                </dd>
+              </div>
+              {scene?.g1 ? (
+                <div className="wasm-sim-metric">
+                  <dt>世界坐标 X</dt>
+                  <dd data-testid="pelvis-x">
+                    {status?.pelvisX.toFixed(2) ?? "—"} <small>m</small>
+                  </dd>
+                </div>
+              ) : (
+                <div className="wasm-sim-metric">
+                  <dt>保护绳</dt>
+                  <dd className="wasm-sim-harness-status" data-attached={status?.harness}>
+                    {status ? (status.harness ? "已挂起" : "已放开") : "—"}
+                  </dd>
+                </div>
+              )}
+              {scene?.g1 && (
+                <>
+                  <div className="wasm-sim-metric">
+                    <dt>机身朝向</dt>
+                    <dd data-testid="base-heading">
+                      {status?.headingDegrees.toFixed(0) ?? "—"} <small>°</small>
+                    </dd>
+                  </div>
+                  <div className="wasm-sim-metric">
+                    <dt>保护绳</dt>
+                    <dd className="wasm-sim-harness-status" data-attached={status?.harness}>
+                      {status ? (status.harness ? "已挂起" : "已放开") : "—"}
+                    </dd>
+                  </div>
+                </>
+              )}
+            </dl>
+          </div>
 
-          <h3 className="wasm-sim-telemetry-title">实时状态</h3>
-          <dl className="wasm-sim-telemetry">
-            <div>
-              <dt>仿真时间</dt>
-              <dd data-testid="sim-time">
-                {status?.time.toFixed(2) ?? "—"} <small>s</small>
-              </dd>
-            </div>
-            <div>
-              <dt>ONNX 推理耗时</dt>
-              <dd>
-                {status?.policyMode === "onnx" && status.policyState === "ready"
-                  ? status.inferMs.toFixed(1)
-                  : "—"}{" "}
-                <small>ms</small>
-              </dd>
-            </div>
-            <div>
-              <dt>基座高度</dt>
-              <dd data-testid="pelvis-height">
-                {scene?.supportsHarness ? (status?.pelvisHeight.toFixed(3) ?? "—") : "—"}{" "}
-                <small>m</small>
-              </dd>
-            </div>
-            {scene?.g1 && (
-              <div>
-                <dt>世界坐标 X</dt>
-                <dd data-testid="pelvis-x">
-                  {status?.pelvisX.toFixed(3) ?? "—"} <small>m</small>
-                </dd>
-              </div>
-            )}
-            {scene?.g1 && (
-              <div>
-                <dt>机身朝向</dt>
-                <dd data-testid="base-heading">
-                  {status?.headingDegrees.toFixed(1) ?? "—"} <small>°</small>
-                </dd>
-              </div>
-            )}
-            <div>
-              <dt>接触点</dt>
-              <dd>{status?.contacts ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>虚拟保护绳</dt>
-              <dd className="wasm-sim-harness-status" data-attached={status?.harness}>
-                {status ? (status.harness ? "已挂上" : "已放开") : "—"}
-              </dd>
-            </div>
-          </dl>
           {scene && (
             <p className="wasm-sim-runtime">
-              MuJoCo {scene.version} · {scene.actuatorCount} 个执行器 · 零服务端依赖
+              MuJoCo {scene.version} · {scene.actuatorCount} 执行器 · 离线 WASM
             </p>
           )}
         </aside>

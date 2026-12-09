@@ -1,55 +1,54 @@
 .wasm-sim {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  color: #142436;
+  gap: 10px;
+  color: var(--text);
 }
 
 .wasm-sim-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .wasm-sim-title h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: 16px;
   line-height: 1.25;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .wasm-sim-title h2 span {
-  font-size: 0.78em;
+  font-size: 12px;
   font-weight: 500;
-  margin-left: 6px;
-  color: #465b6f;
+  margin-left: 8px;
+  color: var(--muted);
 }
 
-.wasm-sim-title p {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: #4f6478;
-}
-
+/* ---------- main split workspace ---------- */
 .wasm-sim-workspace {
+  flex: 1;
+  min-height: 520px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
-  min-height: 540px;
-  height: calc(100svh - 210px);
-  border: 1px solid #cbd5e0;
-  border-radius: 12px;
+  grid-template-columns: minmax(0, 1fr) 328px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
   overflow: hidden;
-  background: #e6ebf0;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
 }
 
+/* ---------- 3D viewport ---------- */
 .wasm-sim-viewport {
   min-height: 0;
   min-width: 0;
   position: relative;
-  background: #e6ebf0;
+  background: linear-gradient(180deg, #eff2ed 0%, #e4e9e2 100%);
   outline: none;
 }
 
@@ -68,33 +67,72 @@
 
 .wasm-sim-arm-help {
   position: absolute;
-  top: 14px;
-  left: 14px;
-  padding: 8px 10px;
-  color: #33495e;
-  background: #f8fbfcee;
-  border: 1px solid #d0d9e3;
-  border-radius: 6px;
-  font-size: 12px;
-  line-height: 1.55;
+  top: 12px;
+  left: 12px;
+  max-width: min(360px, calc(100% - 24px));
+  padding: 8px 11px;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-sm);
+  font-size: 11.5px;
+  line-height: 1.5;
   pointer-events: none;
 }
 
+.wasm-sim-arm-help strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wasm-sim-hud-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.wasm-sim-hud-dot[data-active="true"] {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+
 .wasm-sim-arm-help p {
-  margin: 2px 0 0;
+  margin: 3px 0 0;
+  color: var(--text-2);
+}
+
+.wasm-sim-hud-vel {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--accent-strong) !important;
+}
+
+.wasm-sim-hud-arm {
+  font-size: 11px;
+  color: var(--muted) !important;
 }
 
 .wasm-sim-view-help {
   position: absolute;
+  bottom: 12px;
+  left: 12px;
   pointer-events: none;
-  border: 1px solid #d0d9e3;
-  background: #f8fbfcee;
-  color: #33495e;
-  bottom: 14px;
-  left: 14px;
-  font-size: 12px;
-  padding: 6px 9px;
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(8px);
+  color: var(--text-2);
+  font-size: 11px;
+  padding: 5px 10px;
+  border-radius: 999px;
 }
 
 .wasm-sim-overlay {
@@ -103,120 +141,65 @@
   display: grid;
   align-content: center;
   justify-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 24px;
   text-align: center;
   overflow-wrap: anywhere;
-  background: rgba(230, 235, 240, 0.85);
+  background: rgba(244, 246, 242, 0.88);
+  backdrop-filter: blur(4px);
+}
+
+.wasm-sim-overlay strong {
+  font-size: 14px;
+  color: var(--text);
 }
 
 .wasm-sim-overlay span {
-  color: #475d73;
-  font-size: 13px;
+  color: var(--text-2);
+  font-size: 12px;
 }
 
+/* ---------- right control sidebar (TeleHub light-sage theme) ---------- */
 .wasm-sim-panel {
   min-width: 0;
-  padding: 18px 16px;
-  background: #142538;
-  color: #f0f6fb;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  color: var(--text);
   overflow-y: auto;
-}
-
-.wasm-sim-selection {
-  display: grid;
-  gap: 7px;
-  margin-top: 14px;
-}
-
-.wasm-sim-selection label {
-  font-size: 12px;
-  color: #c5d2df;
-}
-
-.wasm-sim-selection select {
-  width: 100%;
-  min-width: 0;
-  padding: 7px 8px;
-  border: 1px solid #526980;
-  border-radius: 6px;
-  background: #263b51;
-  color: #edf6fe;
-  font-size: 12px;
-}
-
-.wasm-sim-selection .wasm-sim-hint {
-  margin-top: 0;
-  overflow-wrap: anywhere;
-}
-
-.wasm-sim-inline-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.wasm-sim-mini-btn {
-  flex: 1;
-  min-height: 30px;
-  padding: 4px 8px;
-  border: 1px solid #526980;
-  border-radius: 5px;
-  background: #1e3348;
-  color: #dbeafe;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.wasm-sim-mini-btn:hover:not(:disabled) {
-  background: #2c4762;
-}
-
-.wasm-sim-mini-btn:disabled {
-  opacity: 0.48;
-  cursor: default;
-}
-
-.wasm-sim-mini-btn.danger {
-  border-color: #994545;
-  color: #fecaca;
-}
-
-.wasm-sim-checkbox {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11.5px;
-  color: #c5d2df;
-  cursor: pointer;
-  margin-top: 2px;
-}
-
-.wasm-sim-checkbox input {
-  accent-color: #92e1d2;
 }
 
 .wasm-sim-panel-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid var(--line);
 }
 
-.wasm-sim-panel h3 {
+.wasm-sim-panel-title h3 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 680;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text);
 }
 
 .wasm-sim-state {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  border-radius: 4px;
-  background: #263a50;
-  color: #c3d1df;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  color: var(--text-2);
   font-size: 11px;
+  font-weight: 500;
 }
 
 .wasm-sim-state i {
@@ -227,143 +210,291 @@
 }
 
 .wasm-sim-state[data-running="true"] {
-  background: #233f45;
-  color: #94ead9;
+  background: var(--ok-soft);
+  border-color: var(--ok-line);
+  color: var(--ok);
 }
 
-.wasm-sim-controls {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+/* ---------- grouped cards inside sidebar ---------- */
+.wasm-sim-card {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
-  margin-top: 14px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
 }
 
-.wasm-sim-controls button {
-  border: 1px solid #526980;
-  min-height: 36px;
-  padding: 0 10px;
-  border-radius: 6px;
+.wasm-sim-card-head {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  color: #edf6fe;
-  background: #263b51;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.wasm-sim-controls button:hover:not(:disabled) {
-  background: #334e67;
-}
-
-.wasm-sim-controls button:disabled {
-  opacity: 0.48;
-  cursor: default;
-}
-
-.wasm-sim-controls .wasm-sim-primary {
-  background: #92e1d2;
-  border-color: #92e1d2;
-  color: #122f38;
-  font-weight: 680;
-}
-
-.wasm-sim-controls .wasm-sim-primary:hover:not(:disabled) {
-  background: #b2f0e6;
-}
-
-.wasm-sim-controls .wasm-sim-harness {
-  grid-column: 1 / -1;
-}
-
-.wasm-sim-turn-controls {
-  margin-top: 8px;
-}
-
-.wasm-sim-turn-controls button {
-  touch-action: none;
-  user-select: none;
-}
-
-.wasm-sim-turn-controls button[data-active="true"] {
-  background: #92e1d2;
-  border-color: #92e1d2;
-  color: #122f38;
-}
-
-.wasm-sim-hint,
-.wasm-sim-runtime {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.55;
-  color: #b3c3d3;
-}
-
-.wasm-sim-hint {
-  margin-top: 9px;
-}
-
-.wasm-sim-hint[role="alert"] {
-  color: #f8b4b4;
-}
-
-.wasm-sim-telemetry-title {
-  margin: 18px 0 6px !important;
-  padding-top: 14px;
-  border-top: 1px solid #3c5066;
-}
-
-.wasm-sim-telemetry {
-  margin: 0;
-}
-
-.wasm-sim-telemetry div {
-  display: flex;
-  min-height: 32px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  border-bottom: 1px solid #33485d;
 }
 
-.wasm-sim-telemetry dt {
+.wasm-sim-card-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  letter-spacing: 0.2px;
+}
+
+.wasm-sim-card-link {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+
+.wasm-sim-card-link:hover {
+  text-decoration: underline;
+}
+
+.wasm-sim-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wasm-sim-field label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.wasm-sim-card select {
+  width: 100%;
+  min-width: 0;
+  height: 31px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
   font-size: 12px;
-  color: #c5d2df;
+  outline: none;
+  transition: border-color 0.15s ease;
 }
 
-.wasm-sim-telemetry dd {
+.wasm-sim-card select:focus {
+  border-color: var(--accent);
+}
+
+.wasm-sim-card select:disabled {
+  opacity: 0.55;
+  background: var(--surface-3);
+}
+
+/* ---------- buttons ---------- */
+.wasm-sim-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.wasm-sim-btn {
+  min-height: 31px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.wasm-sim-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--accent-line);
+}
+
+.wasm-sim-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.wasm-sim-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.wasm-sim-btn.primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.wasm-sim-btn.warn-soft {
+  background: var(--warn-soft);
+  border-color: var(--warn-line);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.wasm-sim-btn.warn-soft:hover:not(:disabled) {
+  background: #f7e6c7;
+}
+
+.wasm-sim-btn.danger {
+  background: var(--danger-soft);
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+
+.wasm-sim-btn.full {
+  grid-column: 1 / -1;
+}
+
+.wasm-sim-btn.compact {
+  min-height: 28px;
+  font-size: 11.5px;
+  padding: 0 8px;
+}
+
+.wasm-sim-inline-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.wasm-sim-inline-actions > * {
+  flex: 1;
+}
+
+.wasm-sim-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.wasm-sim-checkbox input {
+  accent-color: var(--accent);
   margin: 0;
-  font: 14px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ---------- concise status & alert pills ---------- */
+.wasm-sim-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.wasm-sim-meta-val {
+  color: var(--text-2);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 190px;
+}
+
+.wasm-sim-meta-val[data-tone="ok"] {
+  color: var(--ok);
+}
+
+.wasm-sim-meta-val[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.wasm-sim-alert {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-line);
+  color: var(--danger);
+}
+
+.wasm-sim-alert.warn {
+  background: var(--warn-soft);
+  border-color: var(--warn-line);
+  color: var(--warn);
+}
+
+/* ---------- compact 2-column telemetry grid ---------- */
+.wasm-sim-telemetry {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.wasm-sim-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.wasm-sim-metric dt {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.wasm-sim-metric dd {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  color: var(--text);
   white-space: nowrap;
 }
 
-.wasm-sim-telemetry dd small {
-  font-size: 11px;
-  color: #b1c2d2;
+.wasm-sim-metric dd small {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--muted);
 }
 
-.wasm-sim-telemetry .wasm-sim-harness-status {
-  color: #f4be83;
-  font: 12px system-ui, sans-serif;
+.wasm-sim-harness-status {
+  font-family: var(--font) !important;
+  font-size: 12px !important;
+  color: var(--warn) !important;
 }
 
-.wasm-sim-telemetry .wasm-sim-harness-status[data-attached="true"] {
-  color: #94ead9;
+.wasm-sim-harness-status[data-attached="false"] {
+  color: var(--ok) !important;
 }
 
 .wasm-sim-runtime {
-  margin-top: 12px;
+  margin: auto 0 0;
+  padding-top: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+  text-align: center;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 900px) {
   .wasm-sim-workspace {
     grid-template-columns: minmax(0, 1fr);
-    height: auto;
+    min-height: auto;
   }
   .wasm-sim-viewport {
-    height: min(60svh, 540px);
-    min-height: 340px;
+    height: min(56svh, 480px);
+    min-height: 320px;
+  }
+  .wasm-sim-panel {
+    border-left: none;
+    border-top: 1px solid var(--line);
   }
 }

@@ -91,10 +91,12 @@ class LeaseStatus(str, enum.Enum):
 
 
 class DevContainerStatus(str, enum.Enum):
-    STARTING = "STARTING"
+    CREATING = "CREATING"
     RUNNING = "RUNNING"
     STOPPED = "STOPPED"
-    DESTROYED = "DESTROYED"
+    DELETING = "DELETING"
+    DELETED = "DELETED"
+    ERROR = "ERROR"
 
 
 # ==================== 核心数据表 ====================
@@ -276,11 +278,16 @@ class DevContainer(Base):
     robot_model: Mapped[str] = mapped_column(String(64), nullable=False, default="g1_dex3")
     base_image_id: Mapped[str] = mapped_column(String(128), nullable=False)
     edge_b_host: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Scheme B 单网关内部路由（:8770 /dev-env/<id>/ + X-TeleHub-Dev-Token）；ide_port 保留作兼容回退
+    route_path: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    access_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     ide_port: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     volume_path: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    disk_used_mb: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     gpu_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     status: Mapped[DevContainerStatus] = mapped_column(
-        _value_enum(DevContainerStatus), default=DevContainerStatus.STARTING, index=True, nullable=False
+        _value_enum(DevContainerStatus), default=DevContainerStatus.CREATING, index=True, nullable=False
     )
     last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    stopped_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

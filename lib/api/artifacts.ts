@@ -15,6 +15,9 @@ export type CatalogImage = {
   id: string;
   label: string;
   tier: "light" | "heavy";
+  role?: "route1_teleop" | "route2_base" | string;
+  selectable?: boolean;
+  size?: string;
   python: string;
   packages: string[];
   description: string;

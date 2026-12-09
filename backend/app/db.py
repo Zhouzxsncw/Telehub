@@ -35,22 +35,37 @@ SessionLocal = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)
 
 
 def _migrate_v2_1_columns() -> None:
-    """幂等为已存在的 policy_artifacts 表补齐 v2.1 新增列（SQLite/PG 通用）。"""
+    """幂等为已存在的表补齐 v2.1 / v2.2 新增列（SQLite/PG 通用）。"""
     insp = inspect(engine)
-    if "policy_artifacts" not in insp.get_table_names():
-        return
-    existing = {c["name"] for c in insp.get_columns("policy_artifacts")}
-    migrations = [
-        ("sim_verified", "ALTER TABLE policy_artifacts ADD COLUMN sim_verified BOOLEAN NOT NULL DEFAULT 0"),
-        ("sim_verified_at", "ALTER TABLE policy_artifacts ADD COLUMN sim_verified_at DATETIME"),
-        ("source_type", "ALTER TABLE policy_artifacts ADD COLUMN source_type VARCHAR(32) NOT NULL DEFAULT 'upload'"),
-        ("dev_container_id", "ALTER TABLE policy_artifacts ADD COLUMN dev_container_id VARCHAR(64)"),
-        ("frozen_image_id", "ALTER TABLE policy_artifacts ADD COLUMN frozen_image_id VARCHAR(160)"),
-    ]
+    tables = set(insp.get_table_names())
     with engine.begin() as conn:
-        for col, ddl in migrations:
-            if col not in existing:
-                conn.execute(text(ddl))
+        if "policy_artifacts" in tables:
+            existing = {c["name"] for c in insp.get_columns("policy_artifacts")}
+            migrations = [
+                ("sim_verified", "ALTER TABLE policy_artifacts ADD COLUMN sim_verified BOOLEAN NOT NULL DEFAULT 0"),
+                ("sim_verified_at", "ALTER TABLE policy_artifacts ADD COLUMN sim_verified_at DATETIME"),
+                ("source_type", "ALTER TABLE policy_artifacts ADD COLUMN source_type VARCHAR(32) NOT NULL DEFAULT 'upload'"),
+                ("dev_container_id", "ALTER TABLE policy_artifacts ADD COLUMN dev_container_id VARCHAR(64)"),
+                ("frozen_image_id", "ALTER TABLE policy_artifacts ADD COLUMN frozen_image_id VARCHAR(160)"),
+            ]
+            for col, ddl in migrations:
+                if col not in existing:
+                    conn.execute(text(ddl))
+
+        if "dev_containers" in tables:
+            existing = {c["name"] for c in insp.get_columns("dev_containers")}
+            dev_migrations = [
+                ("route_path", "ALTER TABLE dev_containers ADD COLUMN route_path VARCHAR(128)"),
+                ("access_token", "ALTER TABLE dev_containers ADD COLUMN access_token VARCHAR(128)"),
+                ("disk_used_mb", "ALTER TABLE dev_containers ADD COLUMN disk_used_mb INTEGER NOT NULL DEFAULT 0"),
+                ("stopped_at", "ALTER TABLE dev_containers ADD COLUMN stopped_at DATETIME"),
+            ]
+            for col, ddl in dev_migrations:
+                if col not in existing:
+                    conn.execute(text(ddl))
+            # Normalize legacy enum values from early v2.1
+            conn.execute(text("UPDATE dev_containers SET status = 'DELETED' WHERE status = 'DESTROYED'"))
+            conn.execute(text("UPDATE dev_containers SET status = 'CREATING' WHERE status = 'STARTING'"))
 
 
 def init_db() -> None:

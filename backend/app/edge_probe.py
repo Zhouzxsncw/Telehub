@@ -31,7 +31,7 @@ async def probe_edge_b(ws_url: Optional[str] = None, timeout_s: float = 1.5) -> 
     now = time.time()
     url = ws_url or settings.edge_b_control_url
     try:
-        async with websockets.connect(url, open_timeout=timeout_s, close_timeout=0.5) as ws:
+        async with websockets.connect(url, open_timeout=timeout_s, close_timeout=0.5, proxy=None) as ws:
             await ws.send(json.dumps({"type": "status"}))
             deadline = time.monotonic() + timeout_s
             while True:

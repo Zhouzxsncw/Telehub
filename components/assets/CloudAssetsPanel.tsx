@@ -31,7 +31,7 @@ export default function CloudAssetsPanel({
   const [pName, setPName] = useState("");
   const [pVersion, setPVersion] = useState("v1.0.0");
   const [pRobot, setPRobot] = useState("g1_dex3");
-  const [pImage, setPImage] = useState("tongrobot/base:py310-torch2.4-cu121");
+  const [pImage, setPImage] = useState("mvp/g1-dev-base:1.0");
   const [pMode, setPMode] = useState<PolicyMode>("vla_with_sonic");
   const [pEntrypoint, setPEntrypoint] = useState("main:ExampleMyVLAPolicy");
   const [pFile, setPFile] = useState<File | null>(null);
@@ -247,13 +247,13 @@ export default function CloudAssetsPanel({
                 </select>
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-                <span style={{ whiteSpace: "nowrap" }}>平台预置基础镜像</span>
+                <span style={{ whiteSpace: "nowrap" }}>路线 2 开发者基础镜像（用户基于此构建环境）</span>
                 <select className="input" value={pImage} onChange={(e) => setPImage(e.target.value)}>
                   {(
-                    catalog?.images ?? [
+                    catalog?.images.filter((img) => img.selectable !== false) ?? [
                       {
-                        id: "tongrobot/base:py310-torch2.4-cu121",
-                        label: "PyTorch 2.4 + CUDA 12.1 (VLA 推荐)",
+                        id: "mvp/g1-dev-base:1.0",
+                        label: "G1 开发者基础镜像 (1.03 GB · CPU-only · 路线 2 构建底座)",
                       },
                     ]
                   ).map((img) => (
@@ -614,30 +614,42 @@ export default function CloudAssetsPanel({
 
           <div className="panel">
             <div className="panel-head">
-              <span>B 端预置基础镜像（本地调试用，平台勾选不上传）</span>
+              <span>B 端实际内置镜像（共 2 套 · 路线 1 遥操与路线 2 开发严格解耦）</span>
             </div>
             <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {(catalog?.images ?? []).map((img) => (
-                <div key={img.id} style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 10 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <strong className="mono" style={{ fontSize: 12 }}>
-                      {img.id}
-                    </strong>
-                    <span className={`pill ${img.tier === "heavy" ? "info" : "ok"}`}>
-                      <span className="dot" />
-                      {img.tier === "heavy" ? "重型 VLA 档" : "轻量多并发档"}
-                    </span>
-                  </div>
-                  <p style={{ margin: "4px 0 6px", fontSize: 12, color: "var(--muted)" }}>{img.description}</p>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {img.packages.map((pkg) => (
-                      <span key={pkg} className="chip mono" style={{ fontSize: 10.5 }}>
-                        {pkg}
+              {(catalog?.images ?? []).map((img) => {
+                const isRoute1 = img.role === "route1_teleop" || img.selectable === false;
+                return (
+                  <div key={img.id} style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <strong className="mono" style={{ fontSize: 12.5 }}>
+                          {img.id}
+                        </strong>
+                        {img.size && (
+                          <span className="chip mono" style={{ fontSize: 10.5 }}>
+                            {img.size}
+                          </span>
+                        )}
+                      </div>
+                      <span className={`pill ${isRoute1 ? "info" : "ok"}`}>
+                        <span className="dot" />
+                        {isRoute1 ? "路线 1 常驻遥操专用 · 系统托管" : "路线 2 开发者基座 · 可基于此构建"}
                       </span>
-                    ))}
+                    </div>
+                    <p style={{ margin: "6px 0 8px", fontSize: 12, color: "var(--muted)", lineHeight: 1.55 }}>
+                      {img.description}
+                    </p>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {img.packages.map((pkg) => (
+                        <span key={pkg} className="chip mono" style={{ fontSize: 10.5 }}>
+                          {pkg}
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

@@ -738,7 +738,7 @@ class ResourceManager:
                 "image_id": (
                     (pol.frozen_image_id or pol.image_id)
                     if pol
-                    else "tongrobot/base:groot-sonic-v1.1"
+                    else "mvp/b-edge:sonic-v1.2"
                 ),
                 "policy_mode": pol.policy_mode.value if pol else "vla_with_sonic",
                 "code_bundle": (

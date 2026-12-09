@@ -220,7 +220,7 @@ class ValidationManager:
         }
 
         try:
-            async with websockets.connect(upstream_url, open_timeout=6.0, max_size=512 * 1024) as ws:
+            async with websockets.connect(upstream_url, open_timeout=6.0, max_size=512 * 1024, proxy=None) as ws:
                 await ws.send(json.dumps(payload))
                 self._status(job, "downloading")
                 self._log(job, "[Platform-A] 已向 B 端下发 validate 指令，等待容器无外网沙盒回传日志…")
