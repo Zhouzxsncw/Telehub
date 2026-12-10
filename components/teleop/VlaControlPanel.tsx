@@ -22,7 +22,7 @@ export default function VlaControlPanel({ readOnly = false }: { readOnly?: boole
         </div>
         <div className="panel-body">
           <p className="prepare-note" style={{ margin: 0 }}>
-            当前会话以纯 SONIC 遥操运行。如需体验「手柄走到桌前 → 一键切换 VLA 抓取」，请在启动会话前挂载已验签的 VLA 策略包。
+            启动会话前挂载已验签 VLA 策略包后可热切换。
           </p>
         </div>
       </section>

@@ -4,6 +4,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  overflow-x: auto;
   color: var(--text);
 }
 
@@ -34,13 +35,51 @@
 .wasm-sim-workspace {
   flex: 1;
   min-height: 520px;
+  min-width: 1180px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 328px;
+  grid-template-columns: 292px minmax(0, 1fr) 316px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   overflow: hidden;
   background: var(--surface);
   box-shadow: var(--shadow-sm);
+}
+
+.wasm-sim-left {
+  border-left: 0;
+  border-right: 1px solid var(--line);
+}
+
+.wasm-sim-center {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wasm-sim-center .wasm-sim-viewport {
+  flex: 1;
+}
+
+.wasm-sim-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2, var(--surface));
+}
+
+.wasm-sim-bottom .wasm-sim-card {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.wasm-sim-arm-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
 }
 
 /* ---------- 3D viewport ---------- */
@@ -91,18 +130,6 @@
   color: var(--text);
 }
 
-.wasm-sim-hud-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--muted);
-  flex: none;
-}
-
-.wasm-sim-hud-dot[data-active="true"] {
-  background: var(--ok);
-  box-shadow: 0 0 0 3px var(--ok-soft);
-}
 
 .wasm-sim-arm-help p {
   margin: 3px 0 0;
@@ -116,24 +143,106 @@
   color: var(--accent-strong) !important;
 }
 
-.wasm-sim-hud-arm {
-  font-size: 11px;
-  color: var(--muted) !important;
-}
 
-.wasm-sim-view-help {
+
+.wasm-sim-view-mode {
   position: absolute;
   bottom: 12px;
-  left: 12px;
-  pointer-events: none;
+  right: 12px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--line);
+  border-radius: 999px;
   background: rgba(255, 255, 255, 0.84);
   backdrop-filter: blur(8px);
+}
+
+.wasm-sim-view-mode button {
+  border: 0;
+  background: transparent;
   color: var(--text-2);
   font-size: 11px;
-  padding: 5px 10px;
+  padding: 4px 11px;
   border-radius: 999px;
+  cursor: pointer;
 }
+
+.wasm-sim-view-mode button[data-active="true"] {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.wasm-sim-cmd-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.wasm-sim-cmd-label {
+  color: var(--text-2);
+  font-size: 11px;
+  min-width: 26px;
+}
+
+.wasm-sim-chip {
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  padding: 3px 10px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.wasm-sim-chip:hover {
+  background: var(--surface-3);
+  border-color: var(--accent-line);
+}
+
+.wasm-sim-chip[data-active="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.wasm-sim-manual {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr 1fr;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.wasm-sim-manual .wasm-sim-btn {
+  grid-column: 1 / -1;
+}
+
+.wasm-sim-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.wasm-sim-num input {
+  width: 100%;
+  min-width: 0;
+  min-height: 26px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  padding: 0 6px;
+}
+
 
 .wasm-sim-overlay {
   position: absolute;
@@ -431,7 +540,7 @@
 .wasm-sim-telemetry {
   margin: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
   gap: 6px;
 }
 
@@ -476,25 +585,3 @@
   color: var(--ok) !important;
 }
 
-.wasm-sim-runtime {
-  margin: auto 0 0;
-  padding-top: 6px;
-  font-size: 10.5px;
-  color: var(--muted);
-  text-align: center;
-}
-
-@media (max-width: 900px) {
-  .wasm-sim-workspace {
-    grid-template-columns: minmax(0, 1fr);
-    min-height: auto;
-  }
-  .wasm-sim-viewport {
-    height: min(56svh, 480px);
-    min-height: 320px;
-  }
-  .wasm-sim-panel {
-    border-left: none;
-    border-top: 1px solid var(--line);
-  }
-}

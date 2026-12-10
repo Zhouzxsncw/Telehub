@@ -102,7 +102,7 @@ export default function RealRental({
         ) : (
           <div className="rental-grid" style={{ "--rental-cols": 1 } as React.CSSProperties}>
             <div className="rental-col">
-              <p className="section-label">1 · 工位（机器人 + 场景 + 全景 + 边缘一并 1:1 排他互斥）</p>
+              <p className="section-label">1 · 工位</p>
               <div className="pick-stack">
                 {stations.map((st) => {
                   const stInfo = stationStatus(st);

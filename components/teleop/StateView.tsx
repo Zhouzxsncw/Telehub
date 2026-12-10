@@ -84,9 +84,8 @@ export default function StateView({
           <canvas ref={thirdCanvasRef} className="media-video" />
           <div className="cam-label">
             <span className="dot" />
-            第三视角 · camera_third{thirdFps ? ` (${thirdFps}fps)` : ""}
+            第三视角{thirdFps ? ` · ${thirdFps}fps` : ""}
           </div>
-          {swapped && <span className="pip-hint">点击互换</span>}
         </div>
 
         {dual && <div
@@ -96,9 +95,8 @@ export default function StateView({
           <canvas ref={egoCanvasRef} className="media-video" />
           <div className="cam-label">
             <span className="dot" />
-            第一人称 · camera_4{egoFps ? ` (${egoFps}fps)` : ""}
+            第一人称{egoFps ? ` · ${egoFps}fps` : ""}
           </div>
-          {!swapped && <span className="pip-hint">点击互换</span>}
         </div>}
 
         <Hud backendLabel="Cloud Sim · v1.3 双相机" />

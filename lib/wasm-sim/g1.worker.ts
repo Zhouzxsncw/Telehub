@@ -5,6 +5,7 @@ import {
   BUILTIN_G1_ONNX_URL,
   G1_SDK_29_JOINTS,
   LocalOnnxPolicy,
+  deriveCapabilities,
   normalizeJointName,
 } from "./onnxPolicy";
 import {
@@ -212,6 +213,12 @@ async function init(
   let cmdVx = 0;
   let cmdVy = 0;
   let cmdWz = 0;
+  let heightOverride: number | null = null;
+  let lastCmd: [number, number, number] = [0, 0, 0];
+
+  function clearCommandOverrides() {
+    heightOverride = null;
+  }
   let armDrive: Extract<SimCommand, { type: "arm-drive" }> | null = null;
 
   function clearArmControl() {
@@ -234,6 +241,8 @@ async function init(
     policyMode = "pd";
     policyState = "idle";
     policyName = "本地 PD 站立";
+    clearCommandOverrides();
+    send({ type: "policy-capabilities", capabilities: null });
     if (prev) {
       await prev.dispose().catch(() => {});
     }
@@ -309,6 +318,8 @@ async function init(
       onnxMotorList = boundMotors;
       policyState = "ready";
       policySteps = 10; // trigger immediately on next tick
+      clearCommandOverrides();
+      send({ type: "policy-capabilities", capabilities: deriveCapabilities(next.config) });
       if (prev) {
         await prev.dispose().catch(() => {});
       }
@@ -321,6 +332,8 @@ async function init(
       onnxMotorList = [];
       onnxTargets.clear();
       const msg = err instanceof Error ? err.message : String(err);
+      clearCommandOverrides();
+      send({ type: "policy-capabilities", capabilities: null });
       send({ type: "policy-error", message: msg });
       publish();
     }
@@ -354,11 +367,12 @@ async function init(
     const command: [number, number, number] = harness
       ? [0, 0, 0]
       : [clamp(cmdVx, vxLo, vxHi), clamp(cmdVy, vyLo, vyHi), clamp(cmdWz, wzLo, wzHi)];
+    lastCmd = command;
 
     inferring = true;
     policySteps = 0;
     void activePolicy
-      .step({ orientation, gyro, q, dq }, command)
+      .step({ orientation, gyro, q, dq }, command, heightOverride)
       .then(({ qDes, inferMs: dtMs }) => {
         if (onnxPolicy !== activePolicy) return;
         inferMs = dtMs;
@@ -379,6 +393,8 @@ async function init(
         policyMode = "pd";
         policyState = "error";
         onnxTargets.clear();
+        clearCommandOverrides();
+        send({ type: "policy-capabilities", capabilities: null });
         send({
           type: "policy-error",
           message: err instanceof Error ? err.message : String(err),
@@ -497,6 +513,7 @@ async function init(
           time: data.time,
           pelvisHeight: supportsHarness ? data.qpos[baseQ + 2] : 0,
           pelvisX: supportsHarness ? data.qpos[baseQ] : 0,
+          pelvisY: supportsHarness ? data.qpos[baseQ + 1] : 0,
           headingDegrees,
           arms: Object.fromEntries(
             Array.from(armMotors, ([name, arm]) => [
@@ -511,7 +528,7 @@ async function init(
           policyState,
           policyName,
           inferMs,
-          velCmd: harness ? [0, 0, 0] : [cmdVx, cmdVy, cmdWz],
+          velCmd: harness ? [0, 0, 0] : lastCmd,
         },
       },
       [transforms.buffer],
@@ -581,6 +598,9 @@ async function init(
       cmdVx = command.vx;
       cmdVy = command.vy;
       cmdWz = command.wz;
+    }
+    if (command.type === "height-cmd") {
+      heightOverride = command.height;
     }
     if (command.type === "arm-drive") {
       armDrive =

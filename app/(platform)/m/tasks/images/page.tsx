@@ -6,7 +6,6 @@ export default function ImagesPage() {
     <div className="page">
       <div className="page-head">
         <h1>基础镜像</h1>
-        <p>由平台维护，用户只读 · 用户的代码与模型在构建时叠加</p>
         <div className="sp">
           <Link className="btn" href="/m/tasks">
             返回任务

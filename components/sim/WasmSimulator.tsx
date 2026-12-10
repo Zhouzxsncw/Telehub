@@ -19,6 +19,7 @@ import {
   armJoints,
   type ArmMotor,
   type ArmSide,
+  type PolicyCapabilities,
   type RobotModel,
   type SimCommand,
   type SimEvent,
@@ -67,13 +68,17 @@ function WasmViewport({
   sceneGeneration,
   robotModel,
   frameRef,
+  follow,
 }: {
   scene: SceneData;
   sceneGeneration: number;
   robotModel: RobotModel;
   frameRef: RefObject<SimFrame | null>;
+  follow: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const followRef = useRef(follow);
+  followRef.current = follow;
   const [webglError, setWebglError] = useState("");
 
   useEffect(() => {
@@ -98,7 +103,6 @@ function WasmViewport({
 
     const threeScene = new THREE.Scene();
     threeScene.background = new THREE.Color("#e6ebf0");
-    threeScene.fog = new THREE.Fog("#e6ebf0", 4, 10);
 
     const width = Math.max(1, host.clientWidth);
     const height = Math.max(1, host.clientHeight);
@@ -175,6 +179,32 @@ function WasmViewport({
       meshes.push(mesh);
     }
 
+    const localBoxes = meshes.map((mesh) => {
+      mesh.geometry.computeBoundingBox();
+      return mesh.geometry.boundingBox!;
+    });
+    let framed = false;
+    const frameToScene = () => {
+      const bounds = new THREE.Box3();
+      const transformed = new THREE.Box3();
+      for (let i = 0; i < meshes.length; i++) {
+        // 无限地面 plane 会把包围盒撑到上百米，取景只认真实几何
+        if (scene.geoms[i].kind === "plane") continue;
+        bounds.union(transformed.copy(localBoxes[i]).applyMatrix4(meshes[i].matrix));
+      }
+      if (bounds.isEmpty()) return;
+      const radius = bounds.getSize(new THREE.Vector3()).length() / 2;
+      // 小场景沿用手工调好的近景机位
+      if (radius <= 2.5) return;
+      const center = bounds.getCenter(new THREE.Vector3());
+      controls.target.set(center.x, center.y, Math.min(center.z, 1.2));
+      camera.position
+        .copy(controls.target)
+        .addScaledVector(new THREE.Vector3(0.42, -0.62, 0.66).normalize(), radius * 2.2);
+      controls.maxDistance = radius * 4;
+      controls.update();
+    };
+
     const resize = () => {
       const w = Math.max(1, host.clientWidth);
       const h = Math.max(1, host.clientHeight);
@@ -189,6 +219,8 @@ function WasmViewport({
 
     let rafId = 0;
     let lastTransforms: Float32Array | null = null;
+    const chaseAim = new THREE.Vector3();
+    const chasePos = new THREE.Vector3();
 
     const renderLoop = () => {
       rafId = window.requestAnimationFrame(renderLoop);
@@ -219,6 +251,23 @@ function WasmViewport({
           mesh.matrixWorldNeedsUpdate = true;
           mesh.visible = true;
         }
+        if (!framed) {
+          framed = true;
+          frameToScene();
+        }
+      }
+      controls.enabled = !followRef.current;
+      const f = frameRef.current;
+      if (followRef.current && f) {
+        const yaw = (f.headingDegrees * Math.PI) / 180;
+        chaseAim.set(f.pelvisX, f.pelvisY, f.pelvisHeight + 0.3);
+        chasePos.set(
+          chaseAim.x - Math.cos(yaw) * 2.6,
+          chaseAim.y - Math.sin(yaw) * 2.6,
+          chaseAim.z + 1.15,
+        );
+        controls.target.lerp(chaseAim, 0.14);
+        camera.position.lerp(chasePos, 0.14);
       }
       controls.update();
       renderer.render(threeScene, camera);
@@ -278,6 +327,16 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
   const [selectedPolicyId, setSelectedPolicyId] = useState<string>(BUILTIN_POLICY_ID);
 
   const [directKeyboard, setDirectKeyboard] = useState(true);
+  const [followCam, setFollowCam] = useState(false);
+  const [caps, setCaps] = useState<PolicyCapabilities | null>(null);
+  const [heightPick, setHeightPick] = useState<string | null>(null);
+  const [speedSet, setSpeedSet] = useState({ vx: 0.65, vy: 0.25, wz: 0.5 });
+  const [applied, setApplied] = useState({ vx: 0.65, vy: 0.25, wz: 0.5 });
+  const [flash, setFlash] = useState(false);
+  const capsRef = useRef<PolicyCapabilities | null>(null);
+  capsRef.current = caps;
+  const appliedRef = useRef(applied);
+  appliedRef.current = applied;
   const [inputHud, setInputHud] = useState<{
     padConnected: boolean;
     deadman: boolean;
@@ -292,6 +351,26 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
   const command = useCallback((message: SimCommand) => {
     worker.current?.postMessage(message);
   }, []);
+
+  const applySpeed = useCallback(() => {
+    const cap = capsRef.current;
+    const mag = (v: number, r: [number, number]) =>
+      Math.min(Math.max(0, r[1]), Math.abs(Number.isFinite(v) ? v : 0));
+    const next = {
+      vx: mag(speedSet.vx, cap?.velRanges.x ?? [-0.5, 1.0]),
+      vy: mag(speedSet.vy, cap?.velRanges.y ?? [-0.3, 0.3]),
+      wz: mag(speedSet.wz, cap?.velRanges.yaw ?? [-0.6, 0.6]),
+    };
+    setApplied(next);
+    setSpeedSet(next);
+    setFlash(true);
+  }, [speedSet]);
+
+  useEffect(() => {
+    if (!flash) return;
+    const t = window.setTimeout(() => setFlash(false), 900);
+    return () => window.clearTimeout(t);
+  }, [flash]);
 
   const applyPolicySelection = useCallback(
     (policyId: string, policiesList: LocalOnnxPolicyRecord[]) => {
@@ -361,7 +440,10 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
 
       instance.onmessage = ({ data }: MessageEvent<SimEvent>) => {
         if (pending.current !== instance && worker.current !== instance) return;
-        if (data.type === "policy-error") {
+        if (data.type === "policy-capabilities") {
+          setCaps(data.capabilities);
+          setHeightPick(null);
+        } else if (data.type === "policy-error") {
           setPolicyError(data.message);
         } else if (data.type === "error") {
           fail(data.message);
@@ -384,6 +466,8 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
             storedSceneRef.current = stored?.payload ?? null;
             setRobotModel(model);
             setSelectedPolicyId(candidate.g1 ? BUILTIN_POLICY_ID : LOCAL_PD_ID);
+            setCaps(null);
+            setHeightPick(null);
             setStatus(data.frame);
             setLoading(false);
             instance.postMessage({
@@ -535,11 +619,18 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
       let vy = 0;
       let wz = 0;
 
+      const cap = capsRef.current;
+      const rx = cap?.velRanges.x ?? [-0.5, 1.0];
+      const ry = cap?.velRanges.y ?? [-0.3, 0.3];
+      const rw = cap?.velRanges.yaw ?? [-0.6, 0.6];
+      const clamp = (v: number, r: [number, number]) => Math.min(r[1], Math.max(r[0], v));
+      const lim = appliedRef.current;
+
       if (canDrive) {
         if (intent.deadman) {
-          vx = intent.loco.vx;
-          vy = intent.loco.vy;
-          wz = intent.loco.wz;
+          vx = clamp(intent.loco.vx * (intent.loco.vx >= 0 ? lim.vx : Math.min(lim.vx, -rx[0])), rx);
+          vy = clamp(intent.loco.vy * (intent.loco.vy >= 0 ? lim.vy : Math.min(lim.vy, -ry[0])), ry);
+          wz = clamp(intent.loco.wz * (intent.loco.wz >= 0 ? lim.wz : Math.min(lim.wz, -rw[0])), rw);
         } else if (directKeyboard && !padConnected && !snap.focusLost) {
           const keys = snap.keys;
           const fwd =
@@ -549,9 +640,9 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
           const yaw =
             (keys.has("q") || keys.has("arrowleft") ? 1 : 0) -
             (keys.has("e") || keys.has("arrowright") ? 1 : 0);
-          vx = fwd > 0 ? 0.65 : fwd < 0 ? -0.4 : 0;
-          vy = lat * 0.25;
-          wz = yaw * 0.5;
+          vx = clamp(fwd * (fwd > 0 ? lim.vx : Math.min(lim.vx, -rx[0])), rx);
+          vy = clamp(lat * (lat > 0 ? lim.vy : Math.min(lim.vy, -ry[0])), ry);
+          wz = clamp(yaw * (yaw > 0 ? lim.wz : Math.min(lim.wz, -rw[0])), rw);
         }
       }
 
@@ -729,64 +820,9 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
       )}
 
       <div className="wasm-sim-workspace">
-        <section
-          ref={viewport}
-          className="wasm-sim-viewport"
-          tabIndex={0}
-          aria-label="三维物理仿真视图"
-          onPointerDown={() => viewport.current?.focus({ preventScroll: true })}
-        >
-          {scene && (
-            <WasmViewport
-              scene={scene}
-              sceneGeneration={sceneGeneration}
-              robotModel={robotModel}
-              frameRef={frame}
-            />
-          )}
-          {!scene && (
-            <div className="wasm-sim-overlay" role={error ? "alert" : "status"}>
-              <strong>{error ? "启动仿真失败" : `正在加载 ${robotLabel} 场景`}</strong>
-              <span>{error || "正在准备 MuJoCo WASM、MJCF 和机器人网格…"}</span>
-            </div>
-          )}
-
-          {canControl && (
-            <section className="wasm-sim-arm-help" aria-label="输入与策略状态">
-              <strong>
-                <span
-                  className="wasm-sim-hud-dot"
-                  data-active={
-                    inputHud.padConnected ? inputHud.deadman : directKeyboard || inputHud.deadman
-                  }
-                />
-                {inputHud.padConnected
-                  ? inputHud.deadman
-                    ? "手柄激活 · RT 已按住"
-                    : "手柄已连接 · 按住 RT 行走"
-                  : directKeyboard
-                    ? "键盘直控 · WASD 移动 · Q/E 转向"
-                    : "键盘控制 · Shift + WASD · Q/E 转向"}
-              </strong>
-              <p className="wasm-sim-hud-vel">
-                vx {inputHud.vx.toFixed(2)} · vy {inputHud.vy.toFixed(2)} · wz{" "}
-                {inputHud.wz.toFixed(2)}
-              </p>
-              {canControlArms && (
-                <p className="wasm-sim-hud-arm">
-                  {selectedArm.side === "left" ? "左臂" : "右臂"} ·{" "}
-                  {armJointLabels[selectedArm.joint]}
-                  {armState ? ` ${armState.angle.toFixed(2)} rad` : ""} · 1–7 选轴 · J/L 换臂 · [/] 调角 · 0 归零
-                </p>
-              )}
-            </section>
-          )}
-          <div className="wasm-sim-view-help">左键旋转 · 滚轮缩放 · 右键平移</div>
-        </section>
-
-        <aside className="wasm-sim-panel" aria-label="仿真控制与本地策略">
+        <aside className="wasm-sim-panel wasm-sim-left" aria-label="仿真控制台">
           <div className="wasm-sim-panel-title">
-            <h3>沙盒控制</h3>
+            <h3>控制台</h3>
             <span className="wasm-sim-state" data-running={Boolean(status?.running)}>
               <i />
               {stateLabel}
@@ -833,14 +869,6 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
                 ↺ 复位
               </button>
             </div>
-            <label className="wasm-sim-checkbox">
-              <input
-                type="checkbox"
-                checked={directKeyboard}
-                onChange={(e) => setDirectKeyboard(e.target.checked)}
-              />
-              <span>免按 Shift 直接 WASD 控制</span>
-            </label>
           </div>
 
           {/* Card 2: Model & Local ONNX Policy */}
@@ -864,8 +892,8 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
                   load(null, event.target.value as RobotModel, null);
                 }}
               >
-                <option value="g1-full">G1 · 43 轴 (内置 ONNX)</option>
-                <option value="g1-body">G1 · 29 轴 (内置 ONNX)</option>
+                <option value="g1-full">G1 · 43 轴</option>
+                <option value="g1-body">G1 · 29 轴</option>
                 <option value="go2">Go2 · 12 轴四足</option>
                 <option value="h1">H1 · 19 轴人形</option>
               </select>
@@ -880,7 +908,7 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
                 onChange={(event) => applyPolicySelection(event.target.value, localPolicies)}
               >
                 {scene?.g1 && (
-                  <option value={BUILTIN_POLICY_ID}>内置 G1 速度策略 (50Hz)</option>
+                  <option value={BUILTIN_POLICY_ID}>内置 G1 速度策略</option>
                 )}
                 <option value={LOCAL_PD_ID}>纯本地 PD 站立</option>
                 {modelPolicies.map((p) => (
@@ -910,7 +938,7 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
                 onClick={() => policyFileInput.current?.click()}
                 title="上传 .onnx 或包含 policy.onnx + deploy.yaml 的 .zip / .tar.gz（≤50MB）"
               >
-                + 导入策略 (.onnx / .tar.gz)
+                + 导入策略
               </button>
               {selectedPolicyId !== BUILTIN_POLICY_ID && selectedPolicyId !== LOCAL_PD_ID && (
                 <button
@@ -939,11 +967,11 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
               >
                 {status?.policyMode === "onnx"
                   ? status.policyState === "ready"
-                    ? `ONNX 就绪 · ${status.policyName}`
+                    ? "就绪"
                     : status.policyState === "loading"
-                      ? "加载 ONNX 中…"
-                      : "异常（已回退 PD）"
-                  : "本地 PD 站立"}
+                      ? "加载中"
+                      : "异常"
+                  : "PD 站立"}
               </span>
             </div>
 
@@ -1036,6 +1064,51 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
           </div>
 
           {/* Card 4: Compact 2-Column Telemetry Grid */}
+        </aside>
+
+        <section className="wasm-sim-center">
+          <section
+            ref={viewport}
+            className="wasm-sim-viewport"
+            tabIndex={0}
+            aria-label="三维物理仿真视图"
+            onPointerDown={() => viewport.current?.focus({ preventScroll: true })}
+          >
+            {scene && (
+              <WasmViewport
+                scene={scene}
+                sceneGeneration={sceneGeneration}
+                robotModel={robotModel}
+                frameRef={frame}
+                follow={followCam}
+              />
+            )}
+            {!scene && (
+              <div className="wasm-sim-overlay" role={error ? "alert" : "status"}>
+                <strong>{error ? "启动仿真失败" : `正在加载 ${robotLabel} 场景`}</strong>
+                <span>{error || "正在准备 MuJoCo WASM、MJCF 和机器人网格…"}</span>
+              </div>
+            )}
+
+            {canControl && (
+              <section className="wasm-sim-arm-help" aria-label="输入与策略状态">
+                <p className="wasm-sim-hud-vel">
+                  vx {inputHud.vx.toFixed(2)} · vy {inputHud.vy.toFixed(2)} · wz{" "}
+                  {inputHud.wz.toFixed(2)}
+                </p>
+              </section>
+            )}
+            <div className="wasm-sim-view-mode" role="group" aria-label="相机视角">
+              <button type="button" data-active={!followCam} onClick={() => setFollowCam(false)}>
+                自由
+              </button>
+              <button type="button" data-active={followCam} onClick={() => setFollowCam(true)}>
+                跟随
+              </button>
+            </div>
+          </section>
+
+          <div className="wasm-sim-bottom">
           <div className="wasm-sim-card">
             <div className="wasm-sim-card-head">
               <span className="wasm-sim-card-title">实时遥测</span>
@@ -1099,12 +1172,186 @@ export default function WasmSimulator({ onBack }: { onBack?: () => void }) {
               )}
             </dl>
           </div>
+          </div>
+        </section>
 
-          {scene && (
-            <p className="wasm-sim-runtime">
-              MuJoCo {scene.version} · {scene.actuatorCount} 执行器 · 离线 WASM
-            </p>
+        <aside className="wasm-sim-panel wasm-sim-right" aria-label="命令与关节">
+          <div className="wasm-sim-panel-title">
+            <h3>命令与关节</h3>
+          </div>
+
+          <div className="wasm-sim-card">
+            <div className="wasm-sim-card-head">
+              <span className="wasm-sim-card-title">姿势与速度</span>
+              <span className="wasm-sim-meta-val" title="生效中 vx / vy / wz">
+                {applied.vx.toFixed(2)} / {applied.vy.toFixed(2)} / {applied.wz.toFixed(2)}
+              </span>
+            </div>
+            {caps && caps.presets.length > 0 && (
+              <div className="wasm-sim-cmd-row" role="group" aria-label="姿势预设">
+                <span className="wasm-sim-cmd-label">姿势</span>
+                <button
+                  type="button"
+                  className="wasm-sim-chip"
+                  data-active={heightPick === null}
+                  onClick={() => {
+                    setHeightPick(null);
+                    command({ type: "height-cmd", height: null });
+                  }}
+                >
+                  自动
+                </button>
+                {caps.presets.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="wasm-sim-chip"
+                    data-active={heightPick === p.id}
+                    title={`height command ${p.height.toFixed(2)} m`}
+                    onClick={() => {
+                      setHeightPick(p.id);
+                      command({ type: "height-cmd", height: p.height });
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {caps && (
+              <div className="wasm-sim-manual" role="group" aria-label="速度设定">
+                <span className="wasm-sim-cmd-label">速度</span>
+                {(["vx", "vy", "wz"] as const).map((k) => {
+                  const r = caps.velRanges[k === "wz" ? "yaw" : k === "vx" ? "x" : "y"];
+                  return (
+                    <label key={k} className="wasm-sim-num" title={`声明范围 ${r[0]} ~ ${r[1]}`}>
+                      <span>{k}</span>
+                      <input
+                        type="number"
+                        step={0.05}
+                        min={0}
+                        max={r[1]}
+                        value={speedSet[k]}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setSpeedSet((m) => ({ ...m, [k]: Number.isFinite(v) ? v : 0 }));
+                        }}
+                      />
+                    </label>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="wasm-sim-btn primary"
+                  title={`生效中 vx ${applied.vx.toFixed(2)} · vy ${applied.vy.toFixed(2)} · wz ${applied.wz.toFixed(2)}`}
+                  onClick={applySpeed}
+                >
+                  {flash ? "已应用 ✓" : "应用速度"}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {canControlArms && (
+            <div className="wasm-sim-card">
+              <div className="wasm-sim-card-head">
+                <span className="wasm-sim-card-title">手臂微调</span>
+                <span className="wasm-sim-meta-val">
+                  {armState ? `${armState.angle.toFixed(2)} rad` : "—"}
+                </span>
+              </div>
+              <div className="wasm-sim-cmd-row" role="group" aria-label="手臂选择">
+                <button
+                  type="button"
+                  className="wasm-sim-chip"
+                  data-active={selectedArm.side === "left"}
+                  onClick={() => setSelectedArm({ side: "left", joint: selectedArm.joint })}
+                >
+                  左臂
+                </button>
+                <button
+                  type="button"
+                  className="wasm-sim-chip"
+                  data-active={selectedArm.side === "right"}
+                  onClick={() => setSelectedArm({ side: "right", joint: selectedArm.joint })}
+                >
+                  右臂
+                </button>
+              </div>
+              <div className="wasm-sim-field">
+                <label htmlFor="arm-joint">关节</label>
+                <select
+                  id="arm-joint"
+                  value={selectedArm.joint}
+                  onChange={(e) =>
+                    setSelectedArm({ side: selectedArm.side, joint: Number(e.target.value) })
+                  }
+                >
+                  {armJointLabels.map((label, i) => (
+                    <option key={label} value={i}>
+                      {i + 1} · {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="wasm-sim-arm-actions">
+                <button
+                  type="button"
+                  className="wasm-sim-btn"
+                  onPointerDown={() =>
+                    command({ type: "arm-drive", motor: activeMotor, direction: -1 })
+                  }
+                  onPointerUp={() =>
+                    command({ type: "arm-drive", motor: activeMotor, direction: 0 })
+                  }
+                  onPointerLeave={() =>
+                    command({ type: "arm-drive", motor: activeMotor, direction: 0 })
+                  }
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  className="wasm-sim-btn"
+                  onPointerDown={() =>
+                    command({ type: "arm-drive", motor: activeMotor, direction: 1 })
+                  }
+                  onPointerUp={() =>
+                    command({ type: "arm-drive", motor: activeMotor, direction: 0 })
+                  }
+                  onPointerLeave={() =>
+                    command({ type: "arm-drive", motor: activeMotor, direction: 0 })
+                  }
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  className="wasm-sim-btn"
+                  onClick={() => command({ type: "arm-center" })}
+                >
+                  归零
+                </button>
+              </div>
+            </div>
           )}
+
+          <div className="wasm-sim-card">
+            <div className="wasm-sim-card-head">
+              <span className="wasm-sim-card-title">输入</span>
+              <span className="wasm-sim-meta-val">
+                {inputHud.padConnected ? "手柄已连接" : "手柄未检测到"}
+              </span>
+            </div>
+            <label className="wasm-sim-checkbox">
+              <input
+                type="checkbox"
+                checked={directKeyboard}
+                onChange={(e) => setDirectKeyboard(e.target.checked)}
+              />
+              <span>免按 Shift 直接 WASD 控制</span>
+            </label>
+          </div>
         </aside>
       </div>
     </div>

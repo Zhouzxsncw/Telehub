@@ -34,9 +34,6 @@ export default function StatusBar() {
         视频 <b>{videoLat != null ? `${videoLat} ms` : "—"}</b>
       </span>
       <span className="sp" />
-      <span className="status-chip mono" style={{ fontSize: 10 }}>
-        web 0.2.0 · contract v2
-      </span>
     </footer>
   );
 }

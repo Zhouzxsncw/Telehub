@@ -385,8 +385,7 @@ export default function CloudAssetsPanel({
                 <p className="prepare-note">正在加载策略列表…</p>
               ) : policies.length === 0 ? (
                 <p className="prepare-note">
-                  暂无云端策略包。打包 <code>main.py</code> + 权重（<code>.pt</code>/<code>.safetensors</code>/<code>.onnx</code>）+{" "}
-                  <code>manifest.yaml</code> 为 <code>.zip</code> 后即可上传并冒烟验签。
+                  暂无云端策略包
                 </p>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -543,7 +542,7 @@ export default function CloudAssetsPanel({
             </div>
             <div className="panel-body">
               {scenes.length === 0 ? (
-                <p className="prepare-note">暂无自定义云端场景包，云仿真与冒烟验证将默认使用平台标准场景。</p>
+                <p className="prepare-note">暂无自定义场景包</p>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   {scenes.map((sc) => (

@@ -177,7 +177,6 @@ export class MjcfRenderer {
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(this.bg);
-    scene.fog = new THREE.Fog(this.bg, 4.5, 16);
     this.scene = scene;
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.38));

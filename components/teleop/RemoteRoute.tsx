@@ -462,7 +462,7 @@ export default function RemoteRoute({
               </div>
 
               <div>
-                <p className="section-label" style={{ marginTop: 0 }}>安全档位 (v1.5)</p>
+                <p className="section-label" style={{ marginTop: 0 }}>安全档位</p>
                 <div className="seg" style={{ width: "auto" }}>
                   {(["safe", "full"] as EdgeProfile[]).map((p) => (
                     <button
@@ -520,8 +520,7 @@ export default function RemoteRoute({
           <div className="panel-head">真机准入闸门 · Sim-First</div>
           <div className="panel-body">
             <p className="prepare-note">
-              工位 <b className="mono">{stationId || "station-g1-01"}</b> 尚未完成云仿真验收。
-              根据平台安全规范（v2.0 Sim-First），需先在当前工位运行云仿真：<b>策略就绪 → 放绳 → 操控行走或挥手（≥ 3 秒）</b>，验收通过后自动解锁真机测试。
+              工位 <b className="mono">{stationId || "station-g1-01"}</b> 尚未完成云仿真验收 · 先运行云仿真解锁真机
             </p>
             <div className="form-actions" style={{ marginTop: 14 }}>
               <button type="button" className="btn" onClick={onBack}>

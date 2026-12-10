@@ -76,7 +76,7 @@ export default function MotionPanel({ readOnly = false }: { readOnly?: boolean }
               <i style={{ width: `${pct}%` }} />
             </div>
             <p className="prepare-note" style={{ marginTop: 6 }}>
-              回放期间下肢已自动互锁（保持原地站立）。
+              回放中 · 下肢互锁
             </p>
             <button
               type="button"
@@ -92,7 +92,7 @@ export default function MotionPanel({ readOnly = false }: { readOnly?: boolean }
           <div>
             {motion.availableClips.length === 0 ? (
               <p className="prepare-note">
-                当前 B 端未挂载动作资产（available_clips 为空）。
+                暂无动作资产
               </p>
             ) : (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -112,11 +112,11 @@ export default function MotionPanel({ readOnly = false }: { readOnly?: boolean }
             )}
             {!store.policyLive ? (
               <p className="prepare-note" style={{ marginTop: 6 }}>
-                等待策略就绪（policy_live）后可触发。
+                等待策略就绪
               </p>
             ) : !isStanding ? (
               <p className="prepare-note" style={{ marginTop: 6 }}>
-                行走中已互锁：请先松开 RT 停稳站立后再触发挥手。
+                行走中互锁 · 停稳后再触发
               </p>
             ) : motion.lastStatus === "rejected" && motion.lastReason ? (
               <p className="wallet-warn" style={{ marginTop: 6 }}>

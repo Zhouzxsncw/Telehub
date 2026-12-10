@@ -31,6 +31,27 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
+async function contentId(bytes: Uint8Array, configText?: string): Promise<string> {
+  const payload = configText ? new TextEncoder().encode(configText) : null;
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    const buf = new Uint8Array(bytes.length + (payload?.length ?? 0));
+    buf.set(bytes, 0);
+    if (payload) buf.set(payload, bytes.length);
+    const digest = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  let h = 0x811c9dc5;
+  const mix = (b: number) => {
+    h ^= b;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  };
+  for (const b of bytes) mix(b);
+  if (payload) for (const b of payload) mix(b);
+  return `fnv_${h.toString(16)}_${bytes.length}`;
+}
+
 export async function listLocalPolicies(): Promise<LocalOnnxPolicyRecord[]> {
   if (typeof indexedDB === "undefined") return [];
   const db = await openDb();
@@ -40,7 +61,23 @@ export async function listLocalPolicies(): Promise<LocalOnnxPolicyRecord[]> {
     req.onsuccess = () => {
       const rows = (req.result as LocalOnnxPolicyRecord[]) ?? [];
       rows.sort((a, b) => b.createdAt - a.createdAt);
-      resolve(rows);
+      // 历史版本按上传时间发 id，同内容会堆重复记录；按内容特征去重并清掉旧副本
+      const seen = new Set<string>();
+      const stale: string[] = [];
+      const unique = rows.filter((r) => {
+        const key = `${r.name}|${r.sizeBytes}|${r.hasConfig}`;
+        if (seen.has(key)) {
+          stale.push(r.id);
+          return false;
+        }
+        seen.add(key);
+        return true;
+      });
+      if (stale.length) {
+        const cleanup = db.transaction(STORE, "readwrite");
+        for (const id of stale) cleanup.objectStore(STORE).delete(id);
+      }
+      resolve(unique);
     };
     req.onerror = () => reject(req.error ?? new Error("读取本地策略列表失败"));
   });
@@ -100,10 +137,7 @@ export async function parseLocalOnnxUpload(
     throw new Error("仅支持上传单个 .onnx 文件，或包含 .onnx + deploy.yaml 的 .zip / .tar.gz 包。");
   }
 
-  const id =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : `pol_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const id = await contentId(modelBytes, configText);
 
   const record: LocalOnnxPolicyRecord = {
     id,

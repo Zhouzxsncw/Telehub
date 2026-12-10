@@ -63,8 +63,8 @@ export default function Preflight({
                 {snapshot.pad?.connected
                   ? `已识别手柄：${snapshot.pad.id}`
                   : allowKeyboard
-                    ? "已确认使用键盘模式（空格使能，WASD/QE 行走）"
-                    : "未检测到手柄（按任意手柄按键唤醒，或切换键盘模式）"}
+                    ? "键盘模式"
+                    : "未检测到手柄"}
               </p>
             </div>
             {!snapshot.pad?.connected && !allowKeyboard && (
@@ -78,7 +78,7 @@ export default function Preflight({
             <span>{rttOk ? "✓" : "○"}</span>
             <div>
               <b>控制通道心跳往返</b>
-              <p>RTT {rtt != null ? `${rtt} ms` : "已连接"}（要求 &lt; 150 ms）</p>
+              <p>RTT {rtt != null ? `${rtt} ms` : "已连接"}</p>
             </div>
           </div>
 
@@ -99,7 +99,7 @@ export default function Preflight({
             <div>
               <b>机器人状态与硬件急停</b>
               <p>
-                FSM: {fsm ?? "等待中"}（需为 damp/stand） · 硬件急停：{hwOk ? "正常" : "已触发"}
+                FSM: {fsm ?? "等待中"} · 硬件急停：{hwOk ? "正常" : "已触发"}
               </p>
             </div>
           </div>
@@ -111,7 +111,7 @@ export default function Preflight({
               <p>
                 {estopTested
                   ? "已收到全链路急停回执并成功复位"
-                  : "点击右侧按钮执行一次急停→回执→复位验证"}
+                  : "未自测"}
               </p>
             </div>
             {!estopTested && (

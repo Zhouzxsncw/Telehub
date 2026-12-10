@@ -14,7 +14,6 @@ interface AdapterSpec {
   targetHref: string;
   uploadFormat: string;
   weightSupport: string;
-  oneLiner: string;
   filename: string;
   aiDoc: string;
 }
@@ -26,8 +25,7 @@ const ADAPTER_SPECS: AdapterSpec[] = [
     targetPage: "本地沙盒 (/m/sandbox)",
     targetHref: "/m/sandbox",
     uploadFormat: ".onnx 或 .zip / .tar.gz（≤ 50 MiB）",
-    weightSupport: "仅 .onnx（.pt 需先导出；若直接跑 .pt 请看 ③ 云端策略包）",
-    oneLiner: "浏览器离线 50Hz 运行。打包 policy.onnx + deploy.yaml，平台按 joint_names 自动双向重映射关节序。",
+    weightSupport: "仅 .onnx",
     filename: "telehub_local_wbc_adapter_prompt.md",
     aiDoc: `# 任务：将我的底层 WBC 策略适配并打包为 TeleHub 本地 WASM 沙盒可用包
 
@@ -93,7 +91,6 @@ obs_order:
     targetHref: "/m/sandbox",
     uploadFormat: ".zip / .mjz / .tar.gz / .tgz / .xml（≤ 50 MiB）",
     weightSupport: "MuJoCo MJCF (.xml) + STL / OBJ / PNG",
-    oneLiner: "纯环境自动挂载标准 G1 并支持 robot_spawn 出生点；自包含异构本体自动禁用内置 G1 WBC。",
     filename: "telehub_local_scene_adapter_prompt.md",
     aiDoc: `# 任务：将我的 MuJoCo 场景或机器人模型打包为 TeleHub 本地 WASM 可用包
 
@@ -131,9 +128,8 @@ my_local_scene.tar.gz
     shortTitle: "③ 云端策略包 · BYOC（VLA / .pt WBC）",
     targetPage: "资产与策略 → 云端策略包 (/m/assets)",
     targetHref: "/m/assets",
-    uploadFormat: ".zip / .tar.gz / .tgz（超大权重请用云端开发容器）",
-    weightSupport: "原生支持 .pt / .pth / .ckpt / .safetensors / .onnx / .engine",
-    oneLiner: "4090 GPU 离线沙盒运行。实现 SDK 入口类即可直接跑 PyTorch .pt WBC 或 VLA，过两道门禁可上真机。",
+    uploadFormat: ".zip / .tar.gz / .tgz",
+    weightSupport: ".pt / .pth / .ckpt / .safetensors / .onnx / .engine",
     filename: "telehub_cloud_policy_adapter_prompt.md",
     aiDoc: `# 任务：将我的 VLA 或自定义 WBC（.pt / .onnx / .safetensors）适配并打包为 TeleHub 云端策略包
 
@@ -202,7 +198,6 @@ my_cloud_policy.tar.gz
     targetHref: "/m/assets",
     uploadFormat: ".zip / .tar.gz / .tgz",
     weightSupport: "纯环境 scene.xml + 网格/纹理（严禁含机器人本体）",
-    oneLiner: "用于云端 MuJoCo 仿真评测环境（如桌面抓取）。不传或未选时，云端仿真默认加载平台标准空地。",
     filename: "telehub_cloud_scene_adapter_prompt.md",
     aiDoc: `# 任务：将我的任务环境打包为 TeleHub 云端仿真场景包（BYOS）
 
@@ -299,7 +294,7 @@ export default function PlatformGuideView() {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
     } else {
-      setCopyError("浏览器拦截了自动复制，请直接点击「下载 .md」或在下方代码框按 Ctrl+A / Ctrl+C 复制。");
+      setCopyError("复制被拦截 · 请用下载 .md 或手动复制");
     }
   }, []);
 
@@ -313,9 +308,6 @@ export default function PlatformGuideView() {
       <div className="page-head" style={{ marginBottom: 0 }}>
         <div>
           <h1>AI 适配契约与上传指南（v2.1）</h1>
-          <p>
-            选择下方要上传的资产类型 → <b>一键复制契约发给你的 AI（Cursor / Claude / ChatGPT）</b> → 按产出打包上传即可
-          </p>
         </div>
         <div className="sp">
           <button
@@ -323,7 +315,7 @@ export default function PlatformGuideView() {
             className="btn"
             onClick={() => void handleCopy("all", ALL_IN_ONE_DOC)}
           >
-            {copiedKey === "all" ? "已复制全套契约 ✓" : "一键复制全部 4 份给 AI"}
+            {copiedKey === "all" ? "已复制 ✓" : "复制全部"}
           </button>
           <a
             href={artifactsApi.sdkDownloadUrl()}
@@ -363,28 +355,14 @@ export default function PlatformGuideView() {
           fontSize: 12,
         }}
       >
-        <span style={{ fontWeight: 600, color: "var(--accent-strong)" }}>使用流程：</span>
-        <span><b>1.</b> 本地沙盒离线练手（可选）</span>
+        <span style={{ fontWeight: 600, color: "var(--accent-strong)" }}>流程：</span>
+        <span><b>1.</b> 本地练手</span>
         <span style={{ color: "var(--muted)" }}>→</span>
-        <span><b>2.</b> 按下方契约打包上传（或进「云端开发容器」在线写）</span>
+        <span><b>2.</b> 打包上传</span>
         <span style={{ color: "var(--muted)" }}>→</span>
-        <span><b>3.</b> 冒烟验签 <code className="mono">① verified</code> + 云仿真 <code className="mono">② sim_verified</code></span>
+        <span><b>3.</b> 验签 + 云仿真</span>
         <span style={{ color: "var(--muted)" }}>→</span>
-        <span><b>4.</b> 工位调度台 1:1 上真机</span>
-        <span
-          style={{
-            marginLeft: "auto",
-            padding: "2px 8px",
-            borderRadius: 999,
-            background: "var(--ok-soft)",
-            border: "1px solid var(--ok-line)",
-            color: "var(--ok)",
-            fontSize: 11,
-            fontWeight: 500,
-          }}
-        >
-          云端原生支持 .pt / .pth / .safetensors / .onnx；仅本地浏览器沙盒需 .onnx
-        </span>
+        <span><b>4.</b> 上真机</span>
       </div>
 
       {/* 4 Upload Spec Selector Cards */}
@@ -426,9 +404,6 @@ export default function PlatformGuideView() {
               </div>
               <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
                 {spec.uploadFormat}
-              </div>
-              <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.45 }}>
-                {spec.oneLiner}
               </div>
             </button>
           );
@@ -478,7 +453,7 @@ export default function PlatformGuideView() {
               </span>
             </div>
             <div style={{ fontSize: 12, color: "var(--text-2)" }}>
-              <b>支持权重/格式：</b>
+              <b>支持格式：</b>
               {activeSpec.weightSupport}
             </div>
           </div>
@@ -489,7 +464,7 @@ export default function PlatformGuideView() {
               className="btn primary"
               onClick={() => void handleCopy(activeSpec.id, activeSpec.aiDoc)}
             >
-              {copiedKey === activeSpec.id ? "已复制，直接发给 AI 即可 ✓" : "一键复制此适配文档给 AI"}
+              {copiedKey === activeSpec.id ? "已复制 ✓" : "复制"}
             </button>
             <button
               type="button"
@@ -538,8 +513,8 @@ export default function PlatformGuideView() {
         }}
       >
         <span>
-          <b style={{ color: "var(--text)" }}>超大权重 / 自定义 pip 依赖：</b>
-          无需本地打包，直接在「资产与策略 → 云端开发容器」内嵌 VS Code 开发后一键「冻结并验证」（30 分钟空闲自动休眠保盘）。
+          <b style={{ color: "var(--text)" }}>超大权重 / pip 依赖：</b>
+          云端开发容器 → 冻结并验证
         </span>
         <span>
           <b style={{ color: "var(--text)" }}>通用操控：</b>

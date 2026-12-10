@@ -103,7 +103,7 @@ export default function LocoPanel({ readOnly = false }: { readOnly?: boolean }) 
           clamped={clamped.includes("wz")}
         />
 
-        <p className="section-label">速度档（1 / 2 / 3 或 D-pad ↑↓）</p>
+        <p className="section-label">速度档</p>
         <div className="seg">
           {SPEEDS.map((label, idx) => (
             <button

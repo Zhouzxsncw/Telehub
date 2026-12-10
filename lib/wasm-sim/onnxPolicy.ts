@@ -1,4 +1,5 @@
 import { fetchWithCache } from "../sim/assetCache";
+import type { PolicyCapabilities } from "./protocol";
 
 export const G1_SDK_29_JOINTS = [
   "left_hip_pitch",
@@ -93,6 +94,7 @@ export interface VelocityPolicyConfig {
   heightDefault?: number;
   heightMoving?: number;
   heightRange?: [number, number];
+  heightPresets?: { id: string; label: string; height: number }[];
 }
 
 export const DEFAULT_OBS_ORDER: ObsTermSpec[] = [
@@ -379,6 +381,90 @@ function toFixedArray(val: number | number[], len: number): number[] {
   return new Array(len).fill(val);
 }
 
+function parseManifestPresets(text: string): { id: string; label: string; value: number }[] | null {
+  const clean = (s: string) => s.trim().replace(/^["']|["']$/g, "");
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const arr = parsed.presets;
+    if (!Array.isArray(arr)) return null;
+    const out = arr
+      .map((entry) => {
+        const o = entry as Record<string, unknown>;
+        return {
+          id: clean(String(o.id ?? "")),
+          label: clean(String(o.label ?? o.id ?? "")),
+          value: Number(o.height),
+        };
+      })
+      .filter((e) => e.id && Number.isFinite(e.value));
+    return out.length ? out : null;
+  } catch {
+    /* YAML below */
+  }
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^presets:\s*(?:#.*)?$/.test(l));
+  if (start < 0) return null;
+  const out: { id: string; label: string; value: number }[] = [];
+  let cur: Record<string, string> | null = null;
+  const flush = () => {
+    if (!cur) return;
+    const value = Number(cur.height);
+    if (cur.id && Number.isFinite(value))
+      out.push({ id: cur.id, label: cur.label || cur.id, value });
+    cur = null;
+  };
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\S/.test(line)) break;
+    const flow = line.match(/^\s*-\s*\{(.*)\}\s*$/);
+    if (flow) {
+      flush();
+      cur = {};
+      for (const pair of flow[1].split(",")) {
+        const kv = pair.split(":");
+        if (kv.length >= 2) cur[kv[0].trim()] = kv.slice(1).join(":");
+      }
+      flush();
+      continue;
+    }
+    const head = line.match(/^\s*-\s*id\s*:\s*(.+?)\s*$/);
+    if (head) {
+      flush();
+      cur = { id: clean(head[1]) };
+      continue;
+    }
+    const kv = line.match(/^\s+(id|label|height)\s*:\s*(.+?)\s*$/);
+    if (kv && cur) cur[kv[1]] = clean(kv[2]);
+  }
+  flush();
+  return out.length ? out : null;
+}
+
+export function deriveCapabilities(config: VelocityPolicyConfig): PolicyCapabilities {
+  const range = config.heightRange ?? null;
+  const heightDefault = config.heightDefault ?? 0.78;
+  const inRange = (h: number) => (range ? Math.min(range[1], Math.max(range[0], h)) : h);
+  const presets = config.heightPresets?.length
+    ? config.heightPresets.map((p) => ({ ...p, height: inRange(p.height) }))
+    : range && range[1] - range[0] > 0.05
+      ? [
+          { id: "stand", label: "站立", height: inRange(heightDefault) },
+          { id: "half", label: "半蹲", height: inRange(Math.round(((range[0] + range[1]) / 2) * 100) / 100) },
+          { id: "squat", label: "深蹲", height: range[0] },
+        ]
+      : [];
+  return {
+    heightRange: range,
+    heightDefault,
+    velRanges: {
+      x: [...config.linVelX] as [number, number],
+      y: [...config.linVelY] as [number, number],
+      yaw: [...config.angVelZ] as [number, number],
+    },
+    presets,
+  };
+}
+
 /**
  * 解析 deploy.yaml / deploy.json，同时兼容：
  * - v2.1 标准 Schema（joint_names / default_angles / kps / kds / action_scale / obs_order）
@@ -399,6 +485,10 @@ export function parseDeployConfig(text?: string): VelocityPolicyConfig {
     angVelZ: [...DEFAULT_G1_VELOCITY_CONFIG.angVelZ],
   };
   if (!text?.trim()) return base;
+
+  const manifestPresets = parseManifestPresets(text);
+  if (manifestPresets)
+    base.heightPresets = manifestPresets.map((p) => ({ id: p.id, label: p.label, height: p.value }));
 
   // 1. Try JSON first
   try {
@@ -680,6 +770,7 @@ export class LocalOnnxPolicy {
       dq: Float32Array;
     },
     command: [number, number, number],
+    heightOverride?: number | null,
   ): Promise<{ qDes: Float32Array; inferMs: number }> {
     const t0 = performance.now();
     const [x, y, z, w] = obs.orientation;
@@ -694,9 +785,16 @@ export class LocalOnnxPolicy {
     }
 
     const isMoving = Math.hypot(command[0], command[1], command[2]) > 0.05;
-    const heightCmd = isMoving
+    const autoHeight = isMoving
       ? (this.config.heightMoving ?? this.config.heightDefault ?? 0.75)
       : (this.config.heightDefault ?? 0.78);
+    const range = this.config.heightRange;
+    const heightCmd =
+      heightOverride != null
+        ? range
+          ? Math.min(range[1], Math.max(range[0], heightOverride))
+          : heightOverride
+        : autoHeight;
 
     const terms: Float32Array[] = this.config.obsOrder.map((spec) => {
       switch (spec.name) {

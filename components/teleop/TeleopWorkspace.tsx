@@ -49,11 +49,7 @@ export default function TeleopWorkspace({ role = "operator" }: { role?: Role }) 
     <div className="page page-fill">
       <div className="page-head">
         <h1>云端实验室 (Workspace)</h1>
-        <p>
-          {route
-            ? ROUTE_TITLES[route]
-            : "选择云端仿真或物理真机工位（遥操 / 数采 / 策略评测统一入口）"}
-        </p>
+        {route && <p>{ROUTE_TITLES[route]}</p>}
         <div className="sp">
           {route && (
             <button type="button" className="btn" onClick={() => chooseRoute(null)}>

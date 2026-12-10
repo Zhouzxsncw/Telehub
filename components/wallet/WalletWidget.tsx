@@ -44,9 +44,6 @@ export default function WalletWidget({
           <div className="overlay">
             <div className="wallet-card">
               <h3>充值积分</h3>
-              <p className="wallet-sub">
-                1 元 = 1 积分。演示环境，充值只保存在当前浏览器。
-              </p>
               <div className="wallet-balance">
                 当前余额 <b>{credits.toFixed(2)}</b> 积分
               </div>

@@ -6,7 +6,6 @@ export default function SandboxPage() {
     <div className="page page-fill">
       <div className="page-head">
         <h1>本地沙盒 (WASM)</h1>
-        <p>浏览器离线 MuJoCo + ONNX 沙盒，免排队、零算力消耗</p>
         <div className="sp">
           <Link className="btn" href="/m/guide?tab=local-policy">
             适配契约

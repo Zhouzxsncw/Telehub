@@ -84,7 +84,6 @@ export default function MediaView({
       >
         <StationPanorama key={reloadKey} stationId={stationId} whepUrl={panoramicWhepUrl}
           onStatus={onPanoramaStatus} />
-        {swapped && <span className="pip-hint">点击互换</span>}
       </div>
 
       {/* 画中画默认：第一人称 Binary JPEG */}
@@ -95,9 +94,8 @@ export default function MediaView({
         <canvas ref={egoCanvasRef} className="media-video" />
         <div className="cam-label">
           <span className="dot" />
-          第一人称 · /ws/video{egoFps ? ` (${egoFps}fps)` : ""}
+          第一人称{egoFps ? ` · ${egoFps}fps` : ""}
         </div>
-        {!swapped && <span className="pip-hint">点击互换</span>}
       </div>
 
       <Hud

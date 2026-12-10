@@ -216,7 +216,6 @@ export default function StationsPage() {
     <div className="page">
       <div className="page-head">
         <h1>工位调度台</h1>
-        <p>物理真机工位管理与全景监控（机器人 + 场景 + 全景 + 边缘节点 B）；先完成仿真验签，再解锁真机评测</p>
         <WatchdogPanel />
         <div className="sp">
           <button type="button" className="btn" onClick={() => load(true)} disabled={loading}>

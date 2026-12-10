@@ -23,7 +23,6 @@ export default async function LoginPage({
         </div>
 
         <h1>登录控制台</h1>
-        <p className="sub">统一多用户身份认证 · 云仿真并发池与真机工位排他调度</p>
 
         {error === "1" && <p className="login-error">账号或密码不正确，请重试。</p>}
         {error === "backend" && (

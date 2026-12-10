@@ -32,11 +32,19 @@ export interface VisualGeom {
   rgba: [number, number, number, number];
 }
 
+export interface PolicyCapabilities {
+  heightRange: [number, number] | null;
+  heightDefault: number;
+  velRanges: { x: [number, number]; y: [number, number]; yaw: [number, number] };
+  presets: { id: string; label: string; height: number }[];
+}
+
 export interface SimFrame {
   transforms: Float32Array;
   time: number;
   pelvisHeight: number;
   pelvisX: number;
+  pelvisY: number;
   headingDegrees: number;
   arms: Partial<Record<ArmMotor, { angle: number; offset: number }>>;
   contacts: number;
@@ -66,6 +74,7 @@ export type SimCommand =
       policyName?: string;
     }
   | { type: "vel-cmd"; vx: number; vy: number; wz: number }
+  | { type: "height-cmd"; height: number | null }
   | { type: "arm-drive"; motor: ArmMotor; direction: -1 | 0 | 1 }
   | { type: "arm-center" }
   | { type: "run"; running: boolean }
@@ -84,5 +93,6 @@ export type SimEvent =
       geoms: VisualGeom[];
     }
   | { type: "frame"; frame: SimFrame }
+  | { type: "policy-capabilities"; capabilities: PolicyCapabilities | null }
   | { type: "policy-error"; message: string }
   | { type: "error"; message: string };

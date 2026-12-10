@@ -79,8 +79,7 @@ export default function RealProvisioning({
         </div>
 
         <p className="prepare-note" style={{ marginTop: 12 }}>
-          首次启动可能需要构建 TensorRT 引擎（耗时数秒至数分钟），期间控制通道已持续发送 5 Hz
-          heartbeat 保活，待收到 policy_live 后即可遥操与挥手。
+          首次启动需构建 TensorRT 引擎 · 收到 policy_live 后可遥操
         </p>
 
         <div className="form-actions" style={{ border: 0, padding: 0, marginTop: 14 }}>

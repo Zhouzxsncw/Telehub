@@ -56,10 +56,7 @@ export default function RoutePicker({
           <span className="mono route-tag">云端仿真池</span>
         </div>
         <h2>云仿真（遥操 / 策略验签）</h2>
-        <p>多用户按显存配额并发运行，不占用物理真机工位锁；经 A 转发至 B 端 4090 执行 headless MuJoCo 与 SONIC/VLA。</p>
-        <div className="route-chain mono">🎮 手柄/键盘 → 浏览器 → A → B (4090 headless MuJoCo)</div>
         <div className="route-meta">
-          <span>不与真机抢锁 · 通过后持久化解锁真机</span>
           <span className="accent">{FEATURES.remoteSim ? "进入云仿真 →" : "排期中"}</span>
         </div>
       </button>
@@ -77,10 +74,7 @@ export default function RoutePicker({
           <span className="mono route-tag">真机工位池</span>
         </div>
         <h2>真机遥操与评测（Unitree G1）</h2>
-        <p>1:1 排他绑定物理工位（机器人 + 场景 + L515 全景 + 边缘节点 B），经 A→B→C 实机测试。</p>
-        <div className="route-chain mono">🎮 → 浏览器 → A → B → C (G1 Orin) · 全景直连 A</div>
         <div className="route-meta">
-          <span>前置条件：通过云仿真 Sim-First 验签</span>
           <span className="accent">选择物理工位 →</span>
         </div>
       </button>

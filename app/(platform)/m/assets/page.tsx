@@ -332,7 +332,6 @@ export default function AssetsPage() {
     <div className="page">
       <div className="page-head">
         <h1>资产与策略库 (Assets)</h1>
-        <p>统一管理云端策略包 (BYOC 验签)、云仿真场景 (BYOS)、平台基础镜像与浏览器本地 WASM 资产</p>
         <div className="sp">
           <Link className="btn" href="/m/sandbox">
             打开本地沙盒
@@ -466,9 +465,6 @@ export default function AssetsPage() {
                 <div className="plaza-body">
                   <div className="plaza-title" title={item.name}>
                     {item.name}
-                  </div>
-                  <div className="plaza-sub" title={item.subtitle}>
-                    {item.subtitle}
                   </div>
                   <div className="plaza-card-tags">
                     {item.tags.slice(0, 4).map((t) => (

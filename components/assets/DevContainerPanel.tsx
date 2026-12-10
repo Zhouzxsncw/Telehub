@@ -622,7 +622,7 @@ export default function DevContainerPanel() {
             <p className="prepare-note">正在读取开发容器…</p>
           ) : containers.length === 0 ? (
             <p className="prepare-note">
-              暂无开发容器。在上方选择目标机型与基础镜像启动容器，即可在网页中直接流式上传 20 GB+ VLA 权重、编辑代码、<code>pip install</code> 并一键冻结发布。
+              暂无开发容器
             </p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>

@@ -11,7 +11,6 @@ export default function GamepadPage() {
     <div className="page">
       <div className="page-head">
         <h1>手柄调试</h1>
-        <p>Gamepad API 实时输入 · 未检测到时按任意手柄按键唤醒</p>
         <div className="sp">
           <span className={pad.connected ? "chip ok" : "chip warn"}>
             <span className="dot" />
