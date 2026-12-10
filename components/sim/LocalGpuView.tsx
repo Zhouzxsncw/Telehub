@@ -25,7 +25,15 @@ type OrchStatus = {
   models?: Record<string, ModelMeta>;
 };
 
-type CamPose = { dist: number; azimuth: number; elevation: number };
+type CamPose = {
+  dist: number;
+  azimuth: number;
+  elevation: number;
+  fixed: boolean;
+  lookat?: [number, number, number];
+};
+
+type CamPresetKey = "fixed_room" | "fixed_table" | "follow_overview" | "follow_close";
 
 type PadPayload = {
   lx: number;
@@ -37,12 +45,26 @@ type PadPayload = {
   buttons: Record<string, boolean>;
 };
 
-const DEFAULT_CAM: CamPose = { dist: 6, azimuth: 135, elevation: -25 };
-const CAM_PRESETS: Record<string, { label: string; pose: CamPose }> = {
-  overview: { label: "全局", pose: { dist: 6.0, azimuth: 135, elevation: -25 } },
-  closeup: { label: "近景", pose: { dist: 2.8, azimuth: 155, elevation: -18 } },
-  side: { label: "侧视抓取", pose: { dist: 2.6, azimuth: 90, elevation: -16 } },
+const CAM_PRESETS: Record<CamPresetKey, { label: string; pose: CamPose }> = {
+  follow_overview: {
+    label: "跟随视角",
+    pose: { dist: 4.8, azimuth: 135, elevation: -22, fixed: false },
+  },
+  follow_close: {
+    label: "近景跟随",
+    pose: { dist: 2.6, azimuth: 155, elevation: -18, fixed: false },
+  },
+  fixed_room: {
+    label: "场景固定",
+    pose: { dist: 3.85, azimuth: 130, elevation: -24, fixed: true, lookat: [0.65, 0.7, 0.78] },
+  },
+  fixed_table: {
+    label: "餐桌固定",
+    pose: { dist: 2.3, azimuth: 130, elevation: -20, fixed: true, lookat: [1.15, 1.45, 0.8] },
+  },
 };
+
+const DEFAULT_CAM: CamPose = { ...CAM_PRESETS.follow_overview.pose };
 const URL_STORAGE_KEY = "telehub_local_gpu_url";
 
 // Polarity verified against gear_sonic/utils/teleop/gamepad/reader.py & controller.py:
@@ -156,16 +178,145 @@ function stateLabel(state?: string): string {
   }
 }
 
+/**
+ * Cleanly abortable MJPEG canvas player using fetch() + ReadableStream + createImageBitmap.
+ * Eliminates Chrome's 6-connection-per-origin deadlock & infinite spinner caused by <img src=".../stream">.
+ */
+function MjpegCanvas({
+  url,
+  className,
+  onReady,
+}: {
+  url: string;
+  className?: string;
+  onReady?: (ready: boolean) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+
+  useEffect(() => {
+    let alive = true;
+    let ctrl: AbortController | null = null;
+    let reconnectTimer: number | null = null;
+    let decoding = false;
+    let latestJpeg: Uint8Array | null = null;
+
+    const drawLatest = () => {
+      if (decoding || !alive) return;
+      const frame = latestJpeg;
+      if (!frame) return;
+      latestJpeg = null;
+      decoding = true;
+      const blob = new Blob([frame.slice().buffer], { type: "image/jpeg" });
+      createImageBitmap(blob)
+        .then((bmp) => {
+          if (!alive) {
+            bmp.close();
+            return;
+          }
+          const canvas = canvasRef.current;
+          if (canvas) {
+            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+              canvas.width = bmp.width;
+              canvas.height = bmp.height;
+            }
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.drawImage(bmp, 0, 0);
+              onReadyRef.current?.(true);
+            }
+          }
+          bmp.close();
+        })
+        .catch(() => {})
+        .finally(() => {
+          decoding = false;
+          if (latestJpeg && alive) drawLatest();
+        });
+    };
+
+    const start = async () => {
+      if (!alive) return;
+      ctrl = new AbortController();
+      try {
+        const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+        if (!res.ok || !res.body) throw new Error(String(res.status));
+        const reader = res.body.getReader();
+        let buf = new Uint8Array(0);
+
+        while (alive) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+
+          // Append chunk
+          const merged = new Uint8Array(buf.length + value.length);
+          merged.set(buf, 0);
+          merged.set(value, buf.length);
+          buf = merged;
+
+          // Extract complete JPEG frames (SOI 0xFF 0xD8 .. EOI 0xFF 0xD9)
+          let soi = -1;
+          for (let i = 0; i < buf.length - 1; i++) {
+            if (buf[i] === 0xff && buf[i + 1] === 0xd8) {
+              soi = i;
+              break;
+            }
+          }
+          if (soi === -1) {
+            if (buf.length > 1024 * 512) buf = new Uint8Array(0);
+            continue;
+          }
+
+          let eoi = -1;
+          for (let i = soi + 2; i < buf.length - 1; i++) {
+            if (buf[i] === 0xff && buf[i + 1] === 0xd9) {
+              eoi = i + 2;
+              break;
+            }
+          }
+          if (eoi !== -1) {
+            latestJpeg = buf.subarray(soi, eoi);
+            buf = buf.slice(eoi);
+            drawLatest();
+          }
+        }
+      } catch {
+        // aborted or disconnected
+      }
+      if (alive) {
+        onReadyRef.current?.(false);
+        reconnectTimer = window.setTimeout(() => {
+          void start();
+        }, 900);
+      }
+    };
+
+    const onUnload = () => {
+      alive = false;
+      ctrl?.abort();
+    };
+    window.addEventListener("beforeunload", onUnload);
+    void start();
+
+    return () => {
+      alive = false;
+      window.removeEventListener("beforeunload", onUnload);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      ctrl?.abort();
+    };
+  }, [url]);
+
+  return <canvas ref={canvasRef} className={className} />;
+}
+
 export default function LocalGpuView() {
   const [ctrlUrl, setCtrlUrl] = useState<string>("http://127.0.0.1:15560");
   const [urlDraft, setUrlDraft] = useState<string>("http://127.0.0.1:15560");
   const [status, setStatus] = useState<OrchStatus | null>(null);
-  const [streamMode, setStreamMode] = useState<"mjpeg" | "poll">("mjpeg");
-  const [streamNonce, setStreamNonce] = useState(1);
   const [streamReady, setStreamReady] = useState(false);
-  const [pollFrameUrl, setPollFrameUrl] = useState<string | null>(null);
-  const [pollFps, setPollFps] = useState(0);
   const [primaryCam, setPrimaryCam] = useState<"third" | "ego">("third");
+  const [camPreset, setCamPreset] = useState<CamPresetKey>("follow_overview");
   const [showPip, setShowPip] = useState(true);
   const [ack, setAck] = useState<string | null>(null);
   const [pending, setPending] = useState<{ label: string; want: string[] } | null>(null);
@@ -174,13 +325,10 @@ export default function LocalGpuView() {
 
   const statusRef = useRef<OrchStatus | null>(null);
   statusRef.current = status;
-  const wasOnlineRef = useRef(false);
   const keysRef = useRef<Set<string>>(new Set());
   const camRef = useRef<CamPose>({ ...DEFAULT_CAM });
   const dragRef = useRef<{ x: number; y: number } | null>(null);
   const camThrottleRef = useRef<{ lastSent: number; timer: number | null }>({ lastSent: 0, timer: null });
-  const prevBlobRef = useRef<string | null>(null);
-  const pollFramesRef = useRef(0);
 
   // Serialized latest-wins queue for `pad` POSTs so a zero release frame is NEVER overtaken.
   const padInFlightRef = useRef(false);
@@ -286,13 +434,8 @@ export default function LocalGpuView() {
         const data = (await res.json()) as OrchStatus;
         if (!alive) return;
         setStatus(data);
-        if (!wasOnlineRef.current) {
-          wasOnlineRef.current = true;
-          setStreamNonce((n) => n + 1);
-        }
       } catch {
         if (!alive) return;
-        wasOnlineRef.current = false;
         setStatus(null);
         setStreamReady(false);
       }
@@ -305,52 +448,7 @@ export default function LocalGpuView() {
     };
   }, [ctrlUrl]);
 
-  // 2. Fallback /frame polling ONLY when MJPEG /stream is unavailable (e.g., before restart_all.sh).
-  useEffect(() => {
-    if (streamMode !== "poll") {
-      if (prevBlobRef.current) {
-        URL.revokeObjectURL(prevBlobRef.current);
-        prevBlobRef.current = null;
-      }
-      setPollFrameUrl(null);
-      return;
-    }
-    let alive = true;
-    let timer = 0;
-    const tick = async () => {
-      try {
-        const r = await fetch(`${ctrlUrl}/frame?cam=${primaryCam}`, { cache: "no-store" });
-        if (!r.ok) throw new Error(String(r.status));
-        const blob = await r.blob();
-        if (!alive) return;
-        const url = URL.createObjectURL(blob);
-        if (prevBlobRef.current) URL.revokeObjectURL(prevBlobRef.current);
-        prevBlobRef.current = url;
-        setPollFrameUrl(url);
-        setStreamReady(true);
-        pollFramesRef.current += 1;
-      } catch {
-        if (alive) setStreamReady(false);
-      }
-      if (alive) timer = window.setTimeout(tick, 60);
-    };
-    void tick();
-    const fpsTimer = window.setInterval(() => {
-      setPollFps(pollFramesRef.current);
-      pollFramesRef.current = 0;
-    }, 1000);
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-      window.clearInterval(fpsTimer);
-      if (prevBlobRef.current) {
-        URL.revokeObjectURL(prevBlobRef.current);
-        prevBlobRef.current = null;
-      }
-    };
-  }, [ctrlUrl, primaryCam, streamMode]);
-
-  // 3. Pending command ack watcher.
+  // 2. Pending command ack watcher.
   useEffect(() => {
     if (pending && status && pending.want.includes(status.state)) {
       setAck(`${pending.label}已生效 · ${status.state}`);
@@ -367,7 +465,7 @@ export default function LocalGpuView() {
     return () => window.clearTimeout(t);
   }, [pending]);
 
-  // 4. Unified Keyboard (WASD/QE + 1/2/3/H) + Web Gamepad API (Xbox) input loop at 20 Hz.
+  // 3. Unified Keyboard (WASD/QE + 1/2/3/H) + Web Gamepad API (Xbox) input loop at 20 Hz.
   const triggerMode1 = useCallback(() => {
     sendDiscrete("1 · 抓取 VLA (:5552)", { cmd: "switch", slot: 1 }, ["VLA_PREP", "VLA_RUN"]);
   }, [sendDiscrete]);
@@ -544,31 +642,28 @@ export default function LocalGpuView() {
   const onWheel = (e: React.WheelEvent) => {
     if (primaryCam !== "third") return;
     const c = camRef.current;
-    c.dist = clamp(c.dist * Math.exp(e.deltaY * 0.001), 2, 15);
+    c.dist = clamp(c.dist * Math.exp(e.deltaY * 0.001), 1.8, 15);
     sendCamThrottled({ ...c });
   };
 
-  const resetCamera = () => {
-    camRef.current = { ...DEFAULT_CAM };
-    sendCamThrottled({ ...DEFAULT_CAM }, true);
-    setAck("第三人称视角已复位");
-  };
-
-  const applyCamPreset = (key: keyof typeof CAM_PRESETS) => {
+  const applyCamPreset = (key: CamPresetKey) => {
     const preset = CAM_PRESETS[key];
     if (!preset) return;
-    camRef.current = { ...preset.pose };
+    const nextPose: CamPose = {
+      ...preset.pose,
+      lookat: preset.pose.lookat ? [...preset.pose.lookat] as [number, number, number] : undefined,
+    };
+    camRef.current = nextPose;
+    setCamPreset(key);
     setPrimaryCam("third");
-    sendCamThrottled({ ...preset.pose }, true);
-    setAck(`已切换视角：${preset.label}`);
+    sendCamThrottled(nextPose, true);
+    setAck(`已切换：${preset.label}`);
   };
 
   const applyUrl = () => {
     const clean = urlDraft.trim().replace(/\/+$/, "");
     if (!clean) return;
     setCtrlUrl(clean);
-    setStreamMode("mjpeg");
-    setStreamNonce((n) => n + 1);
     try {
       window.localStorage.setItem(URL_STORAGE_KEY, clean);
     } catch {
@@ -597,13 +692,13 @@ export default function LocalGpuView() {
   const pickPort = status?.models?.["1"]?.port ?? 5552;
   const placePort = status?.models?.["2"]?.port ?? 5551;
   const secondaryCam = primaryCam === "third" ? "ego" : "third";
-  const mjpegPrimarySrc = `${ctrlUrl}/stream?cam=${primaryCam}&s=${streamNonce}`;
-  const mjpegSecondarySrc = `${ctrlUrl}/stream?cam=${secondaryCam}&s=${streamNonce}`;
-  const effectiveFps = streamMode === "mjpeg" ? (status?.camera_fps ?? 0) : pollFps;
+  const mjpegPrimarySrc = `${ctrlUrl}/stream?cam=${primaryCam}`;
+  const mjpegSecondarySrc = `${ctrlUrl}/stream?cam=${secondaryCam}`;
+  const isFixedCam = camPreset === "fixed_room" || camPreset === "fixed_table";
 
   return (
     <div className="local-gpu-workspace">
-      {/* Left: Live MuJoCo Camera Viewport + Ego PiP */}
+      {/* Left: Live 1280x720 HD MuJoCo Camera Viewport + Ego PiP */}
       <div
         className="local-gpu-stage"
         onPointerDown={onPointerDown}
@@ -611,7 +706,7 @@ export default function LocalGpuView() {
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onWheel={onWheel}
-        onDoubleClick={resetCamera}
+        onDoubleClick={() => applyCamPreset(camPreset)}
       >
         {/* Top-left Frosted HUD */}
         <div className="local-gpu-hud">
@@ -634,6 +729,11 @@ export default function LocalGpuView() {
                 [3] SONIC 遥操
               </span>
             )}
+            {primaryCam === "third" && (
+              <span className="local-gpu-badge" data-tone={isFixedCam ? "accent" : undefined}>
+                {CAM_PRESETS[camPreset].label}
+              </span>
+            )}
             {drivingSource !== "idle" && (
               <span className="local-gpu-badge" data-tone="ok">
                 {drivingSource === "gamepad" ? "Xbox 手柄控制中" : "键盘遥操中"}
@@ -642,41 +742,20 @@ export default function LocalGpuView() {
           </div>
           <p className="local-gpu-hud-sub">
             {primaryCam === "third"
-              ? "左键拖拽旋转 · 滚轮缩放 · 双击复位视角 · 快捷键 1/2/3 切换模式"
-              : "当前主画面为第一人称 camera_4（VLA 视觉输入）· 点击右下角可切回第三人称"}
+              ? isFixedCam
+                ? "固定机位锁定在房间坐标系（机器人走动不跟随）· 拖拽可微调机位角度 · 双击复位"
+                : "跟随机器人机位 · 左键拖拽旋转 · 滚轮缩放 · 快捷键 1/2/3 切换模式"
+              : "当前主画面为第一人称 camera_4（VLA 视觉输入）· 点击右下角可切回场景/跟随视角"}
           </p>
         </div>
 
-        {/* Main Video Stream */}
+        {/* Main Video Stream (Abortable MjpegCanvas -> zero connection leak) */}
         {online ? (
-          streamMode === "mjpeg" ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              key={mjpegPrimarySrc}
-              src={mjpegPrimarySrc}
-              alt="local gpu camera"
-              draggable={false}
-              className="local-gpu-stream"
-              onLoad={() => setStreamReady(true)}
-              onError={() => {
-                setStreamReady(false);
-                setStreamMode("poll");
-              }}
-            />
-          ) : pollFrameUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={pollFrameUrl}
-              alt="local gpu camera fallback"
-              draggable={false}
-              className="local-gpu-stream"
-            />
-          ) : (
-            <div className="local-gpu-empty">
-              <strong>正在等待相机画面…</strong>
-              <span>仿真与相机通道启动中（{ctrlUrl}）</span>
-            </div>
-          )
+          <MjpegCanvas
+            url={mjpegPrimarySrc}
+            className="local-gpu-stream"
+            onReady={setStreamReady}
+          />
         ) : (
           <div className="local-gpu-empty">
             <strong>未连接到本地 GPU 桥接服务</strong>
@@ -689,7 +768,7 @@ export default function LocalGpuView() {
         )}
 
         {/* Picture-in-Picture (First-person camera_4 or Third-person) */}
-        {online && showPip && streamMode === "mjpeg" && (
+        {online && showPip && (
           <div
             className="local-gpu-pip"
             onPointerDown={(e) => e.stopPropagation()}
@@ -697,10 +776,9 @@ export default function LocalGpuView() {
             title="点击切换为主视角"
             style={{ cursor: "pointer" }}
           >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img key={mjpegSecondarySrc} src={mjpegSecondarySrc} alt="secondary camera" draggable={false} />
+            <MjpegCanvas url={mjpegSecondarySrc} />
             <span className="local-gpu-pip-label">
-              {secondaryCam === "ego" ? "第一人称 camera_4 (VLA 视角)" : "第三人称视角"}
+              {secondaryCam === "ego" ? "第一人称 camera_4 (VLA 视角)" : CAM_PRESETS[camPreset].label}
             </span>
           </div>
         )}
@@ -709,10 +787,31 @@ export default function LocalGpuView() {
         <div className="local-gpu-stage-bar" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
-            data-active={primaryCam === "third"}
-            onClick={() => setPrimaryCam("third")}
+            data-active={primaryCam === "third" && camPreset === "fixed_room"}
+            onClick={() => applyCamPreset("fixed_room")}
           >
-            第三人称
+            场景固定
+          </button>
+          <button
+            type="button"
+            data-active={primaryCam === "third" && camPreset === "fixed_table"}
+            onClick={() => applyCamPreset("fixed_table")}
+          >
+            餐桌固定
+          </button>
+          <button
+            type="button"
+            data-active={primaryCam === "third" && camPreset === "follow_overview"}
+            onClick={() => applyCamPreset("follow_overview")}
+          >
+            跟随视角
+          </button>
+          <button
+            type="button"
+            data-active={primaryCam === "third" && camPreset === "follow_close"}
+            onClick={() => applyCamPreset("follow_close")}
+          >
+            近景跟随
           </button>
           <button
             type="button"
@@ -728,15 +827,6 @@ export default function LocalGpuView() {
           >
             画中画
           </button>
-          <button type="button" onClick={() => applyCamPreset("closeup")}>
-            近景
-          </button>
-          <button type="button" onClick={() => applyCamPreset("side")}>
-            侧视
-          </button>
-          <button type="button" onClick={resetCamera}>
-            全局
-          </button>
         </div>
       </div>
 
@@ -746,7 +836,7 @@ export default function LocalGpuView() {
           <h3>本地 GPU 控制台</h3>
           <span className="wasm-sim-state" data-running={online && streamReady}>
             <i />
-            {online ? (streamMode === "mjpeg" ? "MJPEG 实时" : "轮询兼容") : "未连接"}
+            {online ? (streamReady ? "1280×720 HD" : "缓冲中…") : "未连接"}
           </span>
         </div>
 
@@ -858,7 +948,7 @@ export default function LocalGpuView() {
                 <span className="local-gpu-mode-key">3</span>
                 <span>
                   <div className="local-gpu-mode-title">SONIC 遥操</div>
-                  <div className="local-gpu-mode-sub">C++ TensorRT WBC</div>
+                  <div className="local-gpu-mode-sub">C++ TensorRT v1.1</div>
                 </span>
               </span>
               <span className="local-gpu-mode-sub">
@@ -970,7 +1060,7 @@ export default function LocalGpuView() {
             <div className="wasm-sim-metric">
               <dt>相机帧率</dt>
               <dd>
-                {effectiveFps > 0 ? effectiveFps.toFixed(0) : "—"} <small>fps</small>
+                {status?.camera_fps && status.camera_fps > 0 ? status.camera_fps.toFixed(0) : "—"} <small>fps</small>
               </dd>
             </div>
             <div className="wasm-sim-metric">

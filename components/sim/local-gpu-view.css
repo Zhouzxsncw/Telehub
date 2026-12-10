@@ -47,7 +47,8 @@
   z-index: 4;
 }
 
-.local-gpu-pip img {
+.local-gpu-pip img,
+.local-gpu-pip canvas {
   width: 100%;
   height: 100%;
   display: block;
