@@ -317,6 +317,39 @@
   color: var(--text);
 }
 
+.local-gpu-flow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.local-gpu-flow-step {
+  padding: 4px 5px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10.5px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.local-gpu-flow-step[data-step="done"] {
+  background: var(--ok-soft);
+  border-color: var(--ok-line);
+  color: var(--ok);
+  font-weight: 500;
+}
+
+.local-gpu-flow-step[data-step="active"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
 @media (max-width: 980px) {
   .local-gpu-workspace {
     grid-template-columns: 1fr;

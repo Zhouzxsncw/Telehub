@@ -38,6 +38,11 @@ type PadPayload = {
 };
 
 const DEFAULT_CAM: CamPose = { dist: 6, azimuth: 135, elevation: -25 };
+const CAM_PRESETS: Record<string, { label: string; pose: CamPose }> = {
+  overview: { label: "全局", pose: { dist: 6.0, azimuth: 135, elevation: -25 } },
+  closeup: { label: "近景", pose: { dist: 2.8, azimuth: 155, elevation: -18 } },
+  side: { label: "侧视抓取", pose: { dist: 2.6, azimuth: 90, elevation: -16 } },
+};
 const URL_STORAGE_KEY = "telehub_local_gpu_url";
 
 // Polarity verified against gear_sonic/utils/teleop/gamepad/reader.py & controller.py:
@@ -549,6 +554,15 @@ export default function LocalGpuView() {
     setAck("第三人称视角已复位");
   };
 
+  const applyCamPreset = (key: keyof typeof CAM_PRESETS) => {
+    const preset = CAM_PRESETS[key];
+    if (!preset) return;
+    camRef.current = { ...preset.pose };
+    setPrimaryCam("third");
+    sendCamThrottled({ ...preset.pose }, true);
+    setAck(`已切换视角：${preset.label}`);
+  };
+
   const applyUrl = () => {
     const clean = urlDraft.trim().replace(/\/+$/, "");
     if (!clean) return;
@@ -714,8 +728,14 @@ export default function LocalGpuView() {
           >
             画中画
           </button>
+          <button type="button" onClick={() => applyCamPreset("closeup")}>
+            近景
+          </button>
+          <button type="button" onClick={() => applyCamPreset("side")}>
+            侧视
+          </button>
           <button type="button" onClick={resetCamera}>
-            复位视角
+            全局
           </button>
         </div>
       </div>
@@ -727,6 +747,60 @@ export default function LocalGpuView() {
           <span className="wasm-sim-state" data-running={online && streamReady}>
             <i />
             {online ? (streamMode === "mjpeg" ? "MJPEG 实时" : "轮询兼容") : "未连接"}
+          </span>
+        </div>
+
+        {/* Live 4-step workflow guide */}
+        <div className="local-gpu-flow" aria-label="操作步骤">
+          <span
+            className="local-gpu-flow-step"
+            data-step={
+              !online
+                ? "pending"
+                : status.state === "STOPPED" || sonicRestarting
+                  ? "active"
+                  : "done"
+            }
+          >
+            1.启动
+          </span>
+          <span
+            className="local-gpu-flow-step"
+            data-step={
+              !online || status.state === "STOPPED" || sonicRestarting
+                ? "pending"
+                : status.harness
+                  ? "active"
+                  : "done"
+            }
+          >
+            2.放绳
+          </span>
+          <span
+            className="local-gpu-flow-step"
+            data-step={
+              !online || status.harness
+                ? "pending"
+                : activeModeSlot === 1
+                  ? "active"
+                  : status.state === "TELEOP_HOLD" || activeModeSlot === 2
+                    ? "done"
+                    : "active"
+            }
+          >
+            3.抓取[1]
+          </span>
+          <span
+            className="local-gpu-flow-step"
+            data-step={
+              !online || status.harness
+                ? "pending"
+                : activeModeSlot === 2
+                  ? "active"
+                  : "pending"
+            }
+          >
+            4.放置[2]
           </span>
         </div>
 
