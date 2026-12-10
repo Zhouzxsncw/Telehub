@@ -16,6 +16,8 @@ type OrchStatus = {
   sonic_restarting?: boolean;
   start_retrying?: boolean;
   ready_to_drop_harness?: boolean;
+  host_gamepad?: boolean;
+  host_gamepad_name?: string;
   infer_ms?: number;
   vla_state?: string;
   vla_tx?: number;
@@ -42,6 +44,8 @@ type PadPayload = {
   ry: number;
   lt?: number;
   rt?: number;
+  hat_x?: number;
+  hat_y?: number;
   buttons: Record<string, boolean>;
 };
 
@@ -115,14 +119,53 @@ function readBrowserGamepad(): { pad: PadPayload; name: string; active: boolean 
   if (!gp) return null;
 
   const pressed = (idx: number) => Boolean(gp.buttons[idx]?.pressed || (gp.buttons[idx]?.value ?? 0) > 0.5);
-  const trigger = (idx: number) => clamp(gp.buttons[idx]?.value ?? 0, 0, 1);
+  const isStandard = gp.mapping === "standard";
 
-  const lx = applyDeadzone(gp.axes[0] ?? 0);
-  const ly = applyDeadzone(-(gp.axes[1] ?? 0));
-  const rx = applyDeadzone(gp.axes[2] ?? 0);
-  const ry = applyDeadzone(-(gp.axes[3] ?? 0));
-  const lt = trigger(6);
-  const rt = trigger(7);
+  let lx = applyDeadzone(gp.axes[0] ?? 0);
+  let ly = applyDeadzone(-(gp.axes[1] ?? 0));
+  let rx = 0;
+  let ry = 0;
+  let lt = 0;
+  let rt = 0;
+  let dpadUp = false;
+  let dpadDown = false;
+  let dpadLeft = false;
+  let dpadRight = false;
+  let btnSelect = false;
+  let btnStart = false;
+  let btnL3 = false;
+  let btnR3 = false;
+
+  if (isStandard) {
+    rx = applyDeadzone(gp.axes[2] ?? 0);
+    ry = applyDeadzone(-(gp.axes[3] ?? 0));
+    lt = clamp(gp.buttons[6]?.value ?? 0, 0, 1);
+    rt = clamp(gp.buttons[7]?.value ?? 0, 0, 1);
+    btnSelect = pressed(8);
+    btnStart = pressed(9);
+    btnL3 = pressed(10);
+    btnR3 = pressed(11);
+    dpadUp = pressed(12);
+    dpadDown = pressed(13);
+    dpadLeft = pressed(14);
+    dpadRight = pressed(15);
+  } else {
+    // Raw Linux xpad / evdev layout: axes[2]=LT(-1..1), axes[3/4]=RS, axes[5]=RT(-1..1), axes[6/7]=HAT0X/Y
+    lt = clamp(((gp.axes[2] ?? -1) + 1) * 0.5, 0, 1);
+    rx = applyDeadzone(gp.axes[3] ?? 0);
+    ry = applyDeadzone(-(gp.axes[4] ?? 0));
+    rt = clamp(((gp.axes[5] ?? -1) + 1) * 0.5, 0, 1);
+    const hatX = gp.axes[6] ?? 0;
+    const hatY = gp.axes[7] ?? 0;
+    dpadLeft = hatX < -0.5 || pressed(14);
+    dpadRight = hatX > 0.5 || pressed(15);
+    dpadUp = hatY < -0.5 || pressed(12);
+    dpadDown = hatY > 0.5 || pressed(13);
+    btnSelect = pressed(6);
+    btnStart = pressed(7);
+    btnL3 = pressed(9);
+    btnR3 = pressed(10);
+  }
 
   const buttons: Record<string, boolean> = {
     A: pressed(0),
@@ -131,21 +174,23 @@ function readBrowserGamepad(): { pad: PadPayload; name: string; active: boolean 
     Y: pressed(3),
     LB: pressed(4),
     RB: pressed(5),
-    SELECT: pressed(8),
-    START: pressed(9),
-    L3: pressed(10),
-    R3: pressed(11),
-    DPAD_UP: pressed(12),
-    DPAD_DOWN: pressed(13),
-    DPAD_LEFT: pressed(14),
-    DPAD_RIGHT: pressed(15),
+    SELECT: btnSelect,
+    START: btnStart,
+    L3: btnL3,
+    R3: btnR3,
+    DPAD_UP: dpadUp,
+    DPAD_DOWN: dpadDown,
+    DPAD_LEFT: dpadLeft,
+    DPAD_RIGHT: dpadRight,
   };
 
+  const hat_x = dpadLeft ? -1 : dpadRight ? 1 : 0;
+  const hat_y = dpadUp ? 1 : dpadDown ? -1 : 0;
   const anyBtn = Object.values(buttons).some(Boolean);
   const active = Boolean(lx || ly || rx || ry || lt > 0.08 || rt > 0.08 || anyBtn);
 
   return {
-    pad: { lx, ly, rx, ry, lt, rt, buttons },
+    pad: { lx, ly, rx, ry, lt, rt, hat_x, hat_y, buttons },
     name: gp.id,
     active,
   };
@@ -179,15 +224,20 @@ function stateLabel(state?: string): string {
 }
 
 /**
- * Cleanly abortable MJPEG canvas player using fetch() + ReadableStream + createImageBitmap.
- * Eliminates Chrome's 6-connection-per-origin deadlock & infinite spinner caused by <img src=".../stream">.
+ * Backpressure-safe HD frame canvas player using sequential HTTP/1.1 keep-alive /frame fetches
+ * + ETag 304 deduplication + createImageBitmap.
+ * - Zero Chrome 6-connection MJPEG deadlock (reuses 1 keep-alive socket)
+ * - Zero JS main-thread O(N^2) buffer parsing freeze
+ * - Instant AbortController cleanup on unmount / refresh
  */
-function MjpegCanvas({
+function FrameCanvas({
   url,
+  intervalMs = 50,
   className,
   onReady,
 }: {
   url: string;
+  intervalMs?: number;
   className?: string;
   onReady?: (ready: boolean) => void;
 }) {
@@ -198,19 +248,26 @@ function MjpegCanvas({
   useEffect(() => {
     let alive = true;
     let ctrl: AbortController | null = null;
-    let reconnectTimer: number | null = null;
-    let decoding = false;
-    let latestJpeg: Uint8Array | null = null;
+    let timer: number | null = null;
+    let lastEtag: string | null = null;
 
-    const drawLatest = () => {
-      if (decoding || !alive) return;
-      const frame = latestJpeg;
-      if (!frame) return;
-      latestJpeg = null;
-      decoding = true;
-      const blob = new Blob([frame.slice().buffer], { type: "image/jpeg" });
-      createImageBitmap(blob)
-        .then((bmp) => {
+    const tick = async () => {
+      if (!alive) return;
+      const t0 = performance.now();
+      ctrl = new AbortController();
+      try {
+        const headers: Record<string, string> = {};
+        if (lastEtag) headers["If-None-Match"] = lastEtag;
+        const res = await fetch(url, { cache: "no-store", headers, signal: ctrl.signal });
+        if (!alive) return;
+        if (res.status === 304) {
+          onReadyRef.current?.(true);
+        } else if (res.ok) {
+          const etag = res.headers.get("ETag");
+          if (etag) lastEtag = etag;
+          const blob = await res.blob();
+          if (!alive) return;
+          const bmp = await createImageBitmap(blob);
           if (!alive) {
             bmp.close();
             return;
@@ -228,68 +285,18 @@ function MjpegCanvas({
             }
           }
           bmp.close();
-        })
-        .catch(() => {})
-        .finally(() => {
-          decoding = false;
-          if (latestJpeg && alive) drawLatest();
-        });
-    };
-
-    const start = async () => {
-      if (!alive) return;
-      ctrl = new AbortController();
-      try {
-        const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
-        if (!res.ok || !res.body) throw new Error(String(res.status));
-        const reader = res.body.getReader();
-        let buf = new Uint8Array(0);
-
-        while (alive) {
-          const { done, value } = await reader.read();
-          if (done || !value) break;
-
-          // Append chunk
-          const merged = new Uint8Array(buf.length + value.length);
-          merged.set(buf, 0);
-          merged.set(value, buf.length);
-          buf = merged;
-
-          // Extract complete JPEG frames (SOI 0xFF 0xD8 .. EOI 0xFF 0xD9)
-          let soi = -1;
-          for (let i = 0; i < buf.length - 1; i++) {
-            if (buf[i] === 0xff && buf[i + 1] === 0xd8) {
-              soi = i;
-              break;
-            }
-          }
-          if (soi === -1) {
-            if (buf.length > 1024 * 512) buf = new Uint8Array(0);
-            continue;
-          }
-
-          let eoi = -1;
-          for (let i = soi + 2; i < buf.length - 1; i++) {
-            if (buf[i] === 0xff && buf[i + 1] === 0xd9) {
-              eoi = i + 2;
-              break;
-            }
-          }
-          if (eoi !== -1) {
-            latestJpeg = buf.subarray(soi, eoi);
-            buf = buf.slice(eoi);
-            drawLatest();
-          }
+        } else {
+          onReadyRef.current?.(false);
         }
       } catch {
-        // aborted or disconnected
+        if (alive) onReadyRef.current?.(false);
       }
-      if (alive) {
-        onReadyRef.current?.(false);
-        reconnectTimer = window.setTimeout(() => {
-          void start();
-        }, 900);
-      }
+      if (!alive) return;
+      const elapsed = performance.now() - t0;
+      const delay = Math.max(12, intervalMs - elapsed);
+      timer = window.setTimeout(() => {
+        void tick();
+      }, delay);
     };
 
     const onUnload = () => {
@@ -297,15 +304,15 @@ function MjpegCanvas({
       ctrl?.abort();
     };
     window.addEventListener("beforeunload", onUnload);
-    void start();
+    void tick();
 
     return () => {
       alive = false;
       window.removeEventListener("beforeunload", onUnload);
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (timer !== null) window.clearTimeout(timer);
       ctrl?.abort();
     };
-  }, [url]);
+  }, [url, intervalMs]);
 
   return <canvas ref={canvasRef} className={className} />;
 }
@@ -593,6 +600,16 @@ export default function LocalGpuView() {
         return;
       }
 
+      // If the host orchestrator already reads the physical Xbox gamepad directly via Linux evdev (50 Hz),
+      // do NOT send duplicate browser pad POSTs that would race or overwrite evdev buttons/D-Pad.
+      if (statusRef.current?.host_gamepad) {
+        if (gpHadInputRef.current) {
+          gpHadInputRef.current = false;
+        }
+        setDrivingSource(gp?.active ? "gamepad" : "idle");
+        return;
+      }
+
       if (gp && (gp.active || gpHadInputRef.current)) {
         gpHadInputRef.current = gp.active;
         setDrivingSource(gp.active ? "gamepad" : "idle");
@@ -600,7 +617,7 @@ export default function LocalGpuView() {
       } else if (gpHadInputRef.current) {
         gpHadInputRef.current = false;
         setDrivingSource("idle");
-        enqueuePad({ lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, buttons: {} });
+        enqueuePad({ lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, hat_x: 0, hat_y: 0, buttons: {} });
       }
     }, 50);
 
@@ -692,8 +709,8 @@ export default function LocalGpuView() {
   const pickPort = status?.models?.["1"]?.port ?? 5552;
   const placePort = status?.models?.["2"]?.port ?? 5551;
   const secondaryCam = primaryCam === "third" ? "ego" : "third";
-  const mjpegPrimarySrc = `${ctrlUrl}/stream?cam=${primaryCam}`;
-  const mjpegSecondarySrc = `${ctrlUrl}/stream?cam=${secondaryCam}`;
+  const framePrimarySrc = `${ctrlUrl}/frame?cam=${primaryCam}`;
+  const frameSecondarySrc = `${ctrlUrl}/frame?cam=${secondaryCam}`;
   const isFixedCam = camPreset === "fixed_room" || camPreset === "fixed_table";
 
   return (
@@ -749,10 +766,11 @@ export default function LocalGpuView() {
           </p>
         </div>
 
-        {/* Main Video Stream (Abortable MjpegCanvas -> zero connection leak) */}
+        {/* Main Video Stream (Backpressure-safe FrameCanvas -> zero freeze, zero connection leak) */}
         {online ? (
-          <MjpegCanvas
-            url={mjpegPrimarySrc}
+          <FrameCanvas
+            url={framePrimarySrc}
+            intervalMs={50}
             className="local-gpu-stream"
             onReady={setStreamReady}
           />
@@ -776,7 +794,7 @@ export default function LocalGpuView() {
             title="点击切换为主视角"
             style={{ cursor: "pointer" }}
           >
-            <MjpegCanvas url={mjpegSecondarySrc} />
+            <FrameCanvas url={frameSecondarySrc} intervalMs={85} />
             <span className="local-gpu-pip-label">
               {secondaryCam === "ego" ? "第一人称 camera_4 (VLA 视角)" : CAM_PRESETS[camPreset].label}
             </span>
@@ -1094,8 +1112,15 @@ export default function LocalGpuView() {
         <section className="wasm-sim-card">
           <div className="wasm-sim-card-head">
             <span className="wasm-sim-card-title">控制输入与连接</span>
-            <span className="wasm-sim-meta-val" data-tone={gamepadName ? "ok" : undefined}>
-              {gamepadName ? "Xbox 手柄已接入" : "键盘 / 手柄待机"}
+            <span
+              className="wasm-sim-meta-val"
+              data-tone={status?.host_gamepad || gamepadName ? "ok" : undefined}
+            >
+              {status?.host_gamepad
+                ? "本机 Xbox 直连 (50Hz)"
+                : gamepadName
+                  ? "浏览器 Xbox 透传"
+                  : "键盘 / 手柄待机"}
             </span>
           </div>
           <p className="local-gpu-keys-hint">
