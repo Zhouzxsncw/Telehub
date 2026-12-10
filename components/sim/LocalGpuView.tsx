@@ -14,6 +14,7 @@ type OrchStatus = {
   z: number | null;
   sonic_alive?: boolean;
   sonic_restarting?: boolean;
+  soft_resetting?: boolean;
   start_retrying?: boolean;
   ready_to_drop_harness?: boolean;
   host_gamepad?: boolean;
@@ -548,6 +549,11 @@ export default function LocalGpuView() {
         triggerMode3();
         return;
       }
+      if (k === "r") {
+        e.preventDefault();
+        sendDiscrete("只复位巧克力盒 (R)", { cmd: "reset_object" });
+        return;
+      }
       if (k === "h") {
         e.preventDefault();
         const cur = statusRef.current;
@@ -1005,15 +1011,17 @@ export default function LocalGpuView() {
             >
               {!status
                 ? "—"
-                : status.sonic_restarting
-                  ? "SONIC 重启加载中 (~12s)…"
-                  : status.start_retrying
-                    ? "正在唤醒 SONIC…"
-                    : status.harness
-                      ? canDropHarness
-                        ? "已站稳 · 可放绳"
-                        : "保护绳已挂 · 等待站稳"
-                      : "保护绳已放"}
+                : status.soft_resetting
+                  ? "快速复位中 (<1s)…"
+                  : status.sonic_restarting
+                    ? "SONIC 冷启加载中 (~7s)…"
+                    : status.start_retrying
+                      ? "正在唤醒 SONIC…"
+                      : status.harness
+                        ? canDropHarness
+                          ? "已站稳 · 可放绳"
+                          : "保护绳已挂 · 等待站稳"
+                        : "保护绳已放"}
             </span>
           </div>
           <div className="wasm-sim-controls">
@@ -1031,7 +1039,7 @@ export default function LocalGpuView() {
               disabled={!online || (Boolean(status?.harness) && !canDropHarness)}
               title={
                 status?.harness && !canDropHarness
-                  ? "复位后 SONIC 需约 12 秒加载 TensorRT 并将机器人撑起至 z ≥ 0.77 m，站稳后自动解锁放绳"
+                  ? "复位后等待 SONIC 将机器人稳稳撑起（z ≥ 0.77 m），站稳后自动解锁放绳"
                   : undefined
               }
               onClick={() => {
@@ -1043,11 +1051,30 @@ export default function LocalGpuView() {
             </button>
             <button
               type="button"
+              className="wasm-sim-btn primary"
+              disabled={!online}
+              title="瞬时把巧克力盒放回餐桌初始位置（<10ms，不动机器人、不重启 SONIC）"
+              onClick={() => sendDiscrete("只复位巧克力盒 (R)", { cmd: "reset_object" })}
+            >
+              复位巧克力盒 (R)
+            </button>
+            <button
+              type="button"
               className="wasm-sim-btn"
               disabled={!online}
-              onClick={() => sendDiscrete("复位仿真与 SONIC", { cmd: "reset" }, ["STOPPED"])}
+              title="快速复位机器人与物体（免重启 SONIC，<1s 恢复；急停后自动冷启）"
+              onClick={() => sendDiscrete("快速复位仿真", { cmd: "reset" }, ["TELEOP", "STOPPED"])}
             >
-              复位仿真
+              快速复位仿真
+            </button>
+            <button
+              type="button"
+              className="wasm-sim-btn"
+              disabled={!online}
+              title="仅在 SONIC 引擎异常时使用：强制重启 C++ TensorRT 进程（~7s）"
+              onClick={() => sendDiscrete("冷启 SONIC 引擎", { cmd: "hard_reset" }, ["TELEOP"])}
+            >
+              冷启 SONIC
             </button>
             <button
               type="button"
@@ -1125,8 +1152,8 @@ export default function LocalGpuView() {
           </div>
           <p className="local-gpu-keys-hint">
             <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · <kbd>Q</kbd><kbd>E</kbd> 左/右转 ·{" "}
-            <kbd>1</kbd> 抓取 · <kbd>2</kbd> 放置 · <kbd>3</kbd> SONIC · <kbd>H</kbd> 放绳 ·{" "}
-            <kbd>Esc</kbd> 急停（插上 Xbox 手柄自动直控）
+            <kbd>1</kbd> 抓取 · <kbd>2</kbd> 放置 · <kbd>3</kbd> SONIC · <kbd>R</kbd> 复位巧克力盒 ·{" "}
+            <kbd>H</kbd> 放绳 · <kbd>Esc</kbd> 急停（插上 Xbox 手柄自动直控）
           </p>
           <div className="local-gpu-url-row">
             <input
