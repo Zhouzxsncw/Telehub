@@ -19,3 +19,6 @@ watchdog/*.log
 
 # Generated large MuJoCo binary models (>100MB, built by scripts/build-mjb.mjs)
 public/assets/g1/*.mjb
+
+# Local GPU VLA model checkpoints (multi-GB)
+checkpoint/

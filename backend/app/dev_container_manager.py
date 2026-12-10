@@ -101,7 +101,14 @@ async def _send_b_dev_rpc(
                 if msg.get("type") in expect_events:
                     return msg
                 if msg.get("type") == "event" and msg.get("event") in ("dev_error", "bad_message"):
-                    detail = str((msg.get("data") or {}).get("detail") or msg.get("event"))
+                    ev_data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
+                    if msg.get("event") == "bad_message" and ev_data.get("got"):
+                        raise ResourceError(
+                            502,
+                            "EDGE_DEV_UNSUPPORTED",
+                            f"B 端暂未实现指令 {ev_data['got']}（返回 bad_message），请确认 B 端已完成 P2.3 dev_start/dev_stop/dev_destroy/dev_freeze 适配",
+                        )
+                    detail = str(ev_data.get("detail") or ev_data.get("reason") or msg.get("event"))
                     raise ResourceError(502, "EDGE_DEV_ERROR", f"B 端开发容器操作失败：{detail}")
                 if msg.get("type") == "error":
                     detail = str(msg.get("message") or msg.get("detail") or "B 端返回错误")
@@ -441,6 +448,18 @@ class DevContainerManager:
                 expect_events=("dev_ready",),
                 timeout_s=45.0,
             )
+        except ResourceError as exc:
+            with SessionLocal() as db:
+                row = db.get(DevContainer, cid)
+                if row is not None:
+                    # B 端未实现指令或拒绝启动时直接标记 DELETED，避免占满用户 2 个容器配额
+                    row.status = (
+                        DevContainerStatus.DELETED
+                        if exc.code in ("EDGE_DEV_UNSUPPORTED", "EDGE_UNREACHABLE")
+                        else DevContainerStatus.ERROR
+                    )
+                    db.commit()
+            raise
         except Exception:
             with SessionLocal() as db:
                 row = db.get(DevContainer, cid)
