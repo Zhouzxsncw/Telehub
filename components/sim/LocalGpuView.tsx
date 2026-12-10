@@ -254,22 +254,27 @@ function FrameCanvas({
     let alive = true;
     let ctrl: AbortController | null = null;
     let timer: number | null = null;
-    let lastEtag: string | null = null;
+    let lastFrameId: string | null = null;
 
     const tick = async () => {
       if (!alive) return;
       const t0 = performance.now();
       ctrl = new AbortController();
+      // Hard per-request timeout so a stalled keep-alive socket can NEVER freeze the canvas.
+      const abortTimer = window.setTimeout(() => ctrl?.abort(), 2500);
       try {
-        const headers: Record<string, string> = {};
-        if (lastEtag) headers["If-None-Match"] = lastEtag;
-        const res = await fetch(url, { cache: "no-store", headers, signal: ctrl.signal });
+        // Use query param `since=` instead of `If-None-Match` header so cross-origin GET
+        // stays a CORS Simple Request with ZERO OPTIONS preflights!
+        const reqUrl = lastFrameId
+          ? `${url}${url.includes("?") ? "&" : "?"}since=${encodeURIComponent(lastFrameId)}`
+          : url;
+        const res = await fetch(reqUrl, { cache: "no-store", signal: ctrl.signal });
         if (!alive) return;
-        if (res.status === 304) {
+        if (res.status === 204 || res.status === 304) {
           onReadyRef.current?.(true);
         } else if (res.ok) {
-          const etag = res.headers.get("ETag");
-          if (etag) lastEtag = etag;
+          const fid = res.headers.get("X-Frame-Id");
+          if (fid) lastFrameId = fid;
           const blob = await res.blob();
           if (!alive) return;
           const bmp = await createImageBitmap(blob);
@@ -294,14 +299,19 @@ function FrameCanvas({
           }
           bmp.close();
         } else {
+          lastFrameId = null;
           onReadyRef.current?.(false);
         }
       } catch {
+        // Recover cleanly on timeout/transient error; force fresh frame next tick.
+        lastFrameId = null;
         if (alive) onReadyRef.current?.(false);
+      } finally {
+        window.clearTimeout(abortTimer);
       }
       if (!alive) return;
       const elapsed = performance.now() - t0;
-      const delay = Math.max(12, intervalMs - elapsed);
+      const delay = Math.max(16, intervalMs - elapsed);
       timer = window.setTimeout(() => {
         void tick();
       }, delay);
@@ -440,12 +450,17 @@ export default function LocalGpuView() {
     [ctrlUrl],
   );
 
-  // 1. Poll lightweight O(1) orchestrator status every 500 ms.
+  // 1. Poll lightweight O(1) orchestrator status every 500 ms (with hard 2.5 s timeout).
   useEffect(() => {
     let alive = true;
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      const ctrl = new AbortController();
+      const abortTimer = window.setTimeout(() => ctrl.abort(), 2500);
       try {
-        const res = await fetch(ctrlUrl, { cache: "no-store" });
+        const res = await fetch(ctrlUrl, { cache: "no-store", signal: ctrl.signal });
         if (!res.ok) throw new Error(String(res.status));
         const data = (await res.json()) as OrchStatus;
         if (!alive) return;
@@ -454,6 +469,9 @@ export default function LocalGpuView() {
         if (!alive) return;
         setStatus(null);
         setStreamReady(false);
+      } finally {
+        window.clearTimeout(abortTimer);
+        inFlight = false;
       }
     };
     void poll();
@@ -784,7 +802,7 @@ export default function LocalGpuView() {
         {online ? (
           <FrameCanvas
             url={framePrimarySrc}
-            intervalMs={50}
+            intervalMs={66}
             className="local-gpu-stream"
             onReady={setStreamReady}
             onResolution={(w, h) => setStreamRes([w, h])}
@@ -809,7 +827,7 @@ export default function LocalGpuView() {
             title="点击切换为主视角"
             style={{ cursor: "pointer" }}
           >
-            <FrameCanvas url={frameSecondarySrc} intervalMs={85} />
+            <FrameCanvas url={frameSecondarySrc} intervalMs={120} />
             <span className="local-gpu-pip-label">
               {secondaryCam === "ego" ? "第一人称 camera_4 (VLA 视角)" : CAM_PRESETS[camPreset].label}
             </span>
