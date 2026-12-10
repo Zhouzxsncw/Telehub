@@ -236,15 +236,19 @@ function FrameCanvas({
   intervalMs = 50,
   className,
   onReady,
+  onResolution,
 }: {
   url: string;
   intervalMs?: number;
   className?: string;
   onReady?: (ready: boolean) => void;
+  onResolution?: (w: number, h: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
+  const onResolutionRef = useRef(onResolution);
+  onResolutionRef.current = onResolution;
 
   useEffect(() => {
     let alive = true;
@@ -278,9 +282,12 @@ function FrameCanvas({
             if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
               canvas.width = bmp.width;
               canvas.height = bmp.height;
+              onResolutionRef.current?.(bmp.width, bmp.height);
             }
-            const ctx = canvas.getContext("2d");
+            const ctx = canvas.getContext("2d", { alpha: false });
             if (ctx) {
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = "high";
               ctx.drawImage(bmp, 0, 0);
               onReadyRef.current?.(true);
             }
@@ -323,6 +330,7 @@ export default function LocalGpuView() {
   const [urlDraft, setUrlDraft] = useState<string>("http://127.0.0.1:15560");
   const [status, setStatus] = useState<OrchStatus | null>(null);
   const [streamReady, setStreamReady] = useState(false);
+  const [streamRes, setStreamRes] = useState<[number, number] | null>(null);
   const [primaryCam, setPrimaryCam] = useState<"third" | "ego">("third");
   const [camPreset, setCamPreset] = useState<CamPresetKey>("follow_overview");
   const [showPip, setShowPip] = useState(true);
@@ -779,6 +787,7 @@ export default function LocalGpuView() {
             intervalMs={50}
             className="local-gpu-stream"
             onReady={setStreamReady}
+            onResolution={(w, h) => setStreamRes([w, h])}
           />
         ) : (
           <div className="local-gpu-empty">
@@ -860,7 +869,13 @@ export default function LocalGpuView() {
           <h3>本地 GPU 控制台</h3>
           <span className="wasm-sim-state" data-running={online && streamReady}>
             <i />
-            {online ? (streamReady ? "1280×720 HD" : "缓冲中…") : "未连接"}
+            {online
+              ? streamReady
+                ? streamRes
+                  ? `${streamRes[0]}×${streamRes[1]} ${streamRes[0] >= 1920 ? "FHD" : "HD"}`
+                  : "1920×1080 FHD"
+                : "缓冲中…"
+              : "未连接"}
           </span>
         </div>
 
