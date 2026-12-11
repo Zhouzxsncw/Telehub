@@ -67,6 +67,16 @@ def _migrate_v2_1_columns() -> None:
             conn.execute(text("UPDATE dev_containers SET status = 'DELETED' WHERE status = 'DESTROYED'"))
             conn.execute(text("UPDATE dev_containers SET status = 'CREATING' WHERE status = 'STARTING'"))
 
+        if "sim_sessions" in tables:
+            existing = {c["name"] for c in insp.get_columns("sim_sessions")}
+            if "dev_revision_id" not in existing:
+                conn.execute(text("ALTER TABLE sim_sessions ADD COLUMN dev_revision_id VARCHAR(64)"))
+
+        if "station_leases" in tables:
+            existing = {c["name"] for c in insp.get_columns("station_leases")}
+            if "dev_revision_id" not in existing:
+                conn.execute(text("ALTER TABLE station_leases ADD COLUMN dev_revision_id VARCHAR(64)"))
+
 
 def init_db() -> None:
     """建表并幂等写入默认演示账号与初始物理工位。"""

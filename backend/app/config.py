@@ -27,15 +27,18 @@ class Settings(BaseSettings):
     sim_max_light: int = 3
     sim_max_heavy: int = 1
     station_idle_timeout_sec: int = 1800
-    dev_idle_timeout_sec: int = 1800         # 30 min idle -> auto dev_stop
+    dev_idle_timeout_sec: int = 0            # MVP: 0=不自动休眠（生产可改为 1800）
     dev_stopped_ttl_sec: int = 7 * 86400     # 7 days STOPPED -> auto dev_destroy
     dev_reconcile_interval_sec: int = 300    # 5 min orphan reconciliation via dev_list
-    dev_max_running_per_user: int = 1        # 单用户运行中上限
-    dev_max_total_per_user: int = 2          # 单用户总数上限（含休眠）
-    dev_max_running_global: int = 3          # 单台 4090 节点全局并发运行上限
-    dev_disk_quota_mb: int = 102400          # 单容器 100 GB 磁盘硬上限
-    dev_disk_warn_mb: int = 92160            # 单容器 90 GB 磁盘黄牌告警线
-    dev_allow_gpu: bool = False              # 默认 CPU-only，严禁抢占真机 4090 显存
+    dev_max_running_per_user: int = 2        # MVP 放宽：单用户同时运行上限
+    dev_max_total_per_user: int = 4          # MVP 放宽：单用户总数上限
+    dev_max_running_global: int = 4          # 单节点全局并发运行上限
+    dev_disk_quota_mb: int = 204800          # MVP 放宽：单容器 200 GB 磁盘上限
+    dev_disk_warn_mb: int = 184320           # 单容器 180 GB 磁盘黄牌告警线
+    dev_allow_gpu: bool = True               # MVP 默认开放 GPU 透传（支持 3pkg 双 VLA 常驻显存）
+    dev_policy_port: int = 6000              # 开发容器内统一策略推理服务端口
+    web_base_url: str = "http://localhost:3000"  # telehub CLI 输出可点击网页链接的前端地址
+    api_public_url: str = ""                 # 可选：注入开发容器的 TELEHUB_API_URL（留空则自动推导）
     real_require_ops_reset: bool = False
     upload_dir: str = ""
 

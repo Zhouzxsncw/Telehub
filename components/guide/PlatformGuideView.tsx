@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useState } from "react";
 import { artifactsApi } from "@/lib/api/artifacts";
+import { devContainersApi } from "@/lib/api/devContainers";
 
 type SpecId = "local-policy" | "local-scene" | "cloud-policy" | "cloud-scene";
 
@@ -125,71 +126,89 @@ my_local_scene.tar.gz
   },
   {
     id: "cloud-policy",
-    shortTitle: "③ 云端策略包 · BYOC（VLA / .pt WBC）",
-    targetPage: "资产与策略 → 云端策略包 (/m/assets)",
+    shortTitle: "③ 云端开发容器（dev_live 推荐）/ BYOC 策略",
+    targetPage: "资产与策略 → 云端开发容器 (/m/assets)",
     targetHref: "/m/assets",
-    uploadFormat: ".zip / .tar.gz / .tgz",
-    weightSupport: ".pt / .pth / .ckpt / .safetensors / .onnx / .engine",
+    uploadFormat: "容器内 telehub check / sim / real（或小包 .tar.gz）",
+    weightSupport: "20 GB+ VLA 双模型 (.safetensors / .pt / .onnx / .engine)",
     filename: "telehub_cloud_policy_adapter_prompt.md",
-    aiDoc: `# 任务：将我的 VLA 或自定义 WBC（.pt / .onnx / .safetensors）适配并打包为 TeleHub 云端策略包
+    aiDoc: `# 任务：将我的 VLA / 自定义 WBC 代码适配到 TeleHub 云端开发容器（dev_live 直连模式）
 
-请根据我当前项目的模型代码与权重，严格按 TeleHub v2.1 BYOC 契约生成适配层 \`main.py\` 与 \`manifest.yaml\` 并完成打包：
+> 适用于 20 GB+ VLA 模型（如 3pkg Pick + Place 双模型常驻显存）或需要自建 CUDA / PyTorch 环境的项目。**无需 docker commit 冻结、无需重打包 20 GB 权重**，容器内直接 \`telehub check\` → \`telehub sim\` → \`telehub real\` 一键上仿真与真机。
 
-## 1. 目标产出目录结构（支持 \`.tar.gz\` / \`.tgz\` / \`.zip\`）
+## 1. 云端开发容器目录规范（持久化 200 GB \`/workspace\`）
+在网页「资产与策略 → 云端开发容器」基于 \`mvp/g1-dev-base:1.0\`（默认已挂 GPU + 开放外网 \`pip install\`）创建容器并打开 IDE，按如下结构放入文件：
 \`\`\`text
-my_cloud_policy.tar.gz
-├── main.py                  # 必须：入口模块，定义继承平台 SDK 基类的策略类
-├── manifest.yaml            # 必须：元信息与传给 on_init(config) 的参数
-├── weights/                 # 原生支持 .pt / .pth / .ckpt / .safetensors / .onnx / .engine
-│   └── model.pt
-└── ...                      # 其他依赖的本地 Python 模块
+/workspace/
+├── START_HERE.md            # 容器预置极简上手文档
+├── code/                    # 你的策略适配代码（每次 check/sim/real 仅毫秒级哈希校验）
+│   ├── main.py              # 实现 TongRobotVLAPolicy / TongRobotWBCPolicy
+│   ├── manifest.yaml        # 声明控制模式、入口类、双 VLA 槽位与默认场景
+│   └── ...                  # 你的其他项目模块
+├── models/                  # 大权重目录（20 GB+，首次 check 建 .model_manifest.json 缓存，后续秒检不重读）
+│   ├── pick/                # 槽位 1：抓取模型权重
+│   └── place/               # 槽位 2：放置模型权重
+└── scene/                   # 可选：自定义仿真场景（不放则使用平台默认场景或 --scene room_vla）
 \`\`\`
-> 若权重超过 500 MB 或需要 \`pip install\` 额外依赖，请跳过打包，直接告知用户在「资产与策略 → 云端开发容器」的 \`/workspace\` 中放入同样结构的文件并点击「冻结版本并提交验证」。
 
-## 2. 控制模式与必须实现的 Python 接口（\`tongrobot_vla_sdk\`）
-在上传页选择以下 3 种模式之一，并在 \`main.py\` 实现对应基类（上传时填写 \`entrypoint: main:YourClassName\`）：
+## 2. \`manifest.yaml\` 模板（支持 Pick + Place 双模型同时常驻显存）
+\`\`\`yaml
+robot_model: g1_dex3
+policy_mode: vla_with_sonic       # vla_with_sonic | custom_wbc | vla_with_custom_wbc
+entrypoint: main:DualVLAPolicy    # code/main.py 中的策略类名
+scene: room_vla                   # 默认云仿真场景标识
+service_port: 6000                # 容器内推理服务端口（仅 B 端内网可访问）
 
+slots:
+  "1":
+    name: pick
+    prompt: "pick up the chocolate box"
+    model_dir: /workspace/models/pick
+  "2":
+    name: place
+    prompt: "place the chocolate box into the tray"
+    model_dir: /workspace/models/place
+\`\`\`
+
+## 3. 必须实现的 Python 接口（\`tongrobot_vla_sdk\`）
 ### 模式 A：\`vla_with_sonic\`（上层 VLA + 平台 SONIC 保平衡，推荐）
-- 继承 \`TongRobotVLAPolicy\`，实现：
-  - \`on_init(self, config: dict) -> None\`：容器预热时一次性加载权重到 GPU（禁止在 \`step()\` 里加载）。
-  - \`reset(self) -> None\`：从手柄遥操热切入 VLA 时调用，清空历史帧/Action Chunk 缓存。
-  - \`step(self, obs: VLAObservation, prompt: str) -> VLAAction\`（5~30 Hz）：
-    - 返回 \`VLAAction(motion_token=float32[64], left_hand_joints=float32[7], right_hand_joints=float32[7])\`。
+继承 \`TongRobotVLAPolicy\`：
+- \`on_init(self, config: dict) -> None\`：启动服务时一次性将模型（可同时加载 Pick + Place 两个槽位）加载到 GPU。
+- \`reset(self) -> None\`：手柄切入 VLA 或复位场景时清空 Action Chunk / 历史帧缓存。
+- \`step(self, obs: VLAObservation, prompt: str) -> VLAAction\`（5~30 Hz）：
+  - 若使用多槽位，可通过 \`getattr(obs, "slot", 1)\` 或 \`prompt\` 路由到 Pick(1) / Place(2)；
+  - 返回 \`VLAAction(motion_token=float32[64], left_hand_joints=float32[7], right_hand_joints=float32[7])\`。
 
-### 模式 B：\`custom_wbc\`（自定义全身底层 WBC，原生支持 PyTorch \`.pt\`！）
-- 继承 \`TongRobotWBCPolicy\`，实现：
-  - \`on_init(self, config: dict) -> None\` & \`reset(self) -> None\`
-  - \`step(self, obs: VLAObservation, cmd_vel: tuple[float, float, float]) -> WBCAction\`（50 Hz）：
-    - \`cmd_vel = (vx, vy, wz)\`
-    - 返回 \`WBCAction(q_des=float32[29], kp=float32[29], kd=float32[29], left_hand_joints=None, right_hand_joints=None)\`。
+### 模式 B：\`custom_wbc\`（自定义全身底层 WBC，原生支持 PyTorch \`.pt\`）
+继承 \`TongRobotWBCPolicy\`，实现 \`step(self, obs, cmd_vel) -> WBCAction(q_des[29], kp[29], kd[29])\`（50 Hz）。
 
-### 模式 C：\`vla_with_custom_wbc\`（用户自研 VLA + 用户自研 WBC 联合栈）
-- 在入口类中自行串联高层 VLA 与底层 WBC，遵循平台安全限位与单步推理延迟红线。
-
-## 3. 严格锁定的观测字段与坐标系（切勿弄反！）
-\`VLAObservation\` 字段：
-- \`ts: float\`（秒）
-- \`q_full: float32[29]\`、\`dq_full: float32[29]\`（rad / rad/s）
-- \`left_hand_q: float32[7]\`、\`right_hand_q: float32[7]\`（Dex3-1 序：\`thumb_0, thumb_1, thumb_2, middle_0, middle_1, index_0, index_1\`）
-- \`imu_quat: float32[4]\`：**\`[w, x, y, z]\`**（标量 w 在前！若原模型是 IsaacGym \`xyzw\` 必须在 \`step()\` 内重排）
+### 严格锁定的观测坐标系（切勿弄反！）
+- \`q_full: float32[29]\`、\`dq_full: float32[29]\`（Unitree G1 29 轴硬件序：左腿 0..5、右腿 6..11、腰 12..14、左臂 15..21、右臂 22..28）
+- \`left_hand_q / right_hand_q: float32[7]\`（Dex3-1 序：\`thumb_0, thumb_1, thumb_2, middle_0, middle_1, index_0, index_1\`）
+- \`imu_quat: float32[4]\`：**\`[w, x, y, z]\`**（标量 w 在前！IsaacGym \`xyzw\` 必须在 \`step()\` 内重排）
 - \`camera_4_rgb: uint8[H, W, 3]\`（第一人称头部 RGB 图像）
 
-**Unitree G1 29 轴硬件序（索引 0..28）**：
-\`0..5\`: \`left_hip_pitch, left_hip_roll, left_hip_yaw, left_knee, left_ankle_pitch, left_ankle_roll\`
-\`6..11\`: \`right_hip_pitch, right_hip_roll, right_hip_yaw, right_knee, right_ankle_pitch, right_ankle_roll\`
-\`12..14\`: \`waist_yaw, waist_roll, waist_pitch\`
-\`15..21\`: \`left_shoulder_pitch, left_shoulder_roll, left_shoulder_yaw, left_elbow, left_wrist_roll, left_wrist_pitch, left_wrist_yaw\`
-\`22..28\`: \`right_shoulder_pitch, right_shoulder_roll, right_shoulder_yaw, right_elbow, right_wrist_roll, right_wrist_pitch, right_wrist_yaw\`
+## 4. 环境安装与统一三步命令（在 IDE 终端执行）
+\`\`\`bash
+# 0. 安装你的项目依赖（容器支持外网 pip install；建议安装到 /workspace/.venv 持久保留）
+pip install torch torchvision transformers ...
 
-## 4. B 端基础镜像说明（用户基于此构建自己的代码环境）
-- **路线 2 官方开发者基础镜像**：\`mvp/g1-dev-base:1.0\`（1.03 GB · Python 3.11 + MuJoCo + TongRobot 桥/仿真 + \`tongrobot\` SDK + \`unitree_sdk2py\`）
-- **注意**：\`mvp/g1-dev-base:1.0\` 为精简极速底座，**不预装 \`torch\` / \`onnxruntime\` / \`opencv-python\` / \`transformers\`**。请在「资产与策略 → 云端开发容器」基于 \`mvp/g1-dev-base:1.0\` 启动容器后，自行 \`pip install\` 您的策略所需依赖，最后点击「冻结版本并提交验证」自动产出包含您完整依赖环境的只读镜像（\`frozen_image_id\`）。
-- 另注：B 端常驻的 \`mvp/b-edge:sonic-v1.2\`（39 GB）仅专用于路线 1 默认 SONIC 遥操，不用于路线 2 自定义策略。
+# 1. 容器内自检（加载模型 + 30 步干跑 + 检查维度/NaN/延迟，上报 check-report 生成运行版本 rev_xxx）
+telehub check
 
-## 5. 硬红线与验收门槛
-1. **绝对离线（\`--network=none\`）**：禁止在代码里在线拉取 HuggingFace / URL，所有权重和 tokenizer 必须随包本地加载。
-2. **输出合法性**：所有动作数组无 \`NaN\`/\`Inf\`、维度精确匹配、平均单步推理耗时 **≤ 200 ms**。
-3. **打包与上传**：\`tar -czvf my_cloud_policy.tar.gz main.py manifest.yaml weights/\` → 上传至「资产与策略 → 云端策略包」→ 依次通过 **① 冒烟验签 (\`verified\`)** → **② 云端实验室云仿真 (\`sim_verified\`)** 即可解锁真机。`,
+# 2. 启动本容器推理服务 (:6000) 并直连云仿真（免选工位，终端直接打印仿真网页链接）
+telehub sim --scene room_vla
+
+# 3. 云仿真验收通过后，生成真机选工位链接（打开网页后选择物理工位；申请真机租约时平台会实时向 B 端探测 :6000/health 核对代码/权重/环境/实例 ID 完全一致后放行）
+telehub real
+\`\`\`
+
+> **真机安全红线**：云仿真通过后若修改了 \`/workspace/code\`、替换了 \`/workspace/models\`、重装了依赖或重启了推理服务，真机申请将被自动拦截（\`409 DEV_RUNTIME_MISMATCH\`），需重新运行 \`telehub check && telehub sim\` 后再上真机。
+
+---
+
+## 附：轻量小包 BYOC 离线上传（可选，仅适合 ≤ 500 MB 无额外 pip 依赖的策略）
+可将 \`main.py + manifest.yaml + weights/\` 打包为 \`.tar.gz\` 上传至「资产与策略 → 云端策略包」，走传统的 ① 冒烟验签 (\`verified\`) → ② 云仿真 (\`sim_verified\`) → ③ 真机流程。`,
   },
   {
     id: "cloud-scene",
@@ -323,6 +342,20 @@ export default function PlatformGuideView() {
             className="btn"
           >
             下载 SDK 模板
+          </a>
+          <a
+            href={devContainersApi.telehubCliDownloadUrl()}
+            download="telehub_cli.py"
+            className="btn"
+          >
+            下载 telehub CLI
+          </a>
+          <a
+            href={devContainersApi.startHereDownloadUrl()}
+            download="START_HERE.md"
+            className="btn"
+          >
+            下载 START_HERE.md
           </a>
         </div>
       </div>
@@ -513,8 +546,8 @@ export default function PlatformGuideView() {
         }}
       >
         <span>
-          <b style={{ color: "var(--text)" }}>超大权重 / pip 依赖：</b>
-          云端开发容器 → 冻结并验证
+          <b style={{ color: "var(--text)" }}>20 GB+ VLA / pip 依赖：</b>
+          云端开发容器 → <code className="mono">telehub check</code> → <code className="mono">telehub sim</code> → <code className="mono">telehub real</code>
         </span>
         <span>
           <b style={{ color: "var(--text)" }}>通用操控：</b>

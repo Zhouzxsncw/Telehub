@@ -17,6 +17,8 @@ export default function TeleopWorkspace({ role = "operator" }: { role?: Role }) 
   const [route, setRoute] = useState<RouteChoice | null>(null);
   const [initialStation, setInitialStation] = useState<string | undefined>(undefined);
   const [initialPolicyId, setInitialPolicyId] = useState<number | undefined>(undefined);
+  const [initialSessionId, setInitialSessionId] = useState<string | undefined>(undefined);
+  const [initialDevRevisionId, setInitialDevRevisionId] = useState<string | undefined>(undefined);
   const readOnly = role === "viewer";
 
   useEffect(() => {
@@ -25,8 +27,12 @@ export default function TeleopWorkspace({ role = "operator" }: { role?: Role }) 
     const st = params.get("station") || undefined;
     const polRaw = params.get("policy");
     const polNum = polRaw ? Number(polRaw) : NaN;
+    const sess = params.get("session") || undefined;
+    const devRev = params.get("dev_rev") || undefined;
     if (st) setInitialStation(st);
     if (Number.isFinite(polNum) && polNum > 0) setInitialPolicyId(polNum);
+    if (sess) setInitialSessionId(sess);
+    if (devRev) setInitialDevRevisionId(devRev);
     if (r === "sim" || r === "real") {
       setRoute(r);
     }
@@ -74,14 +80,17 @@ export default function TeleopWorkspace({ role = "operator" }: { role?: Role }) 
         <RoutePicker onSelect={chooseRoute} />
       ) : (
         <RemoteRoute
-          key={`${route}-${initialStation ?? ""}-${initialPolicyId ?? ""}`}
+          key={`${route}-${initialStation ?? ""}-${initialPolicyId ?? ""}-${initialDevRevisionId ?? ""}-${initialSessionId ?? ""}`}
           backend={route}
           initialStationId={initialStation}
           initialPolicyId={initialPolicyId}
+          initialSessionId={initialSessionId}
+          initialDevRevisionId={initialDevRevisionId}
           readOnly={readOnly}
           onSwitchRoute={(next, sid) => {
             if (sid) setInitialStation(sid);
             if (next === "sim" || next === "real") {
+              setInitialSessionId(undefined);
               chooseRoute(next);
             }
           }}

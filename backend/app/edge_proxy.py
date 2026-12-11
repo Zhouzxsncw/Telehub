@@ -22,7 +22,7 @@ async def proxy_control_ws(
     主控通道双向透传代理（支持 Layer 1 云仿真多并发 & Layer 2 真机 1:1 排他）：
     - 原样转发 A↔B v1.5/v2.0 JSON（含 switch_control / log / VLA 事件）
     - 若为 connect：自动注入工位 orin_host (real) 与服务端校验后的 runtime (VLA/WBC 策略与场景包)
-    - 断开时向 B 发 stop；云仿真会话立即释放配额，真机租约更新活跃时间戳
+    - 仿真断开时发送 stop；真机由 B 的断链保护接管
     """
     session_id = ws_session.session_id
     upstream_url = f"ws://{ws_session.edge_b_host}:{ws_session.edge_b_port}/control"
@@ -30,6 +30,7 @@ async def proxy_control_ws(
         ws_session.policy_artifact_id,
         ws_session.scene_artifact_id,
         public_base_url,
+        dev_revision_id=ws_session.dev_revision_id,
     )
 
     if ws_session.kind == "sim":
@@ -49,6 +50,8 @@ async def proxy_control_ws(
                                 if len(sent_at) >= 128:
                                     sent_at.pop(next(iter(sent_at)))
                                 sent_at[msg["seq"]] = time.monotonic()
+                            if isinstance(msg, dict) and msg.get("session_id") not in (None, session_id):
+                                continue
                             if isinstance(msg, dict) and msg.get("type") == "connect":
                                 mutated = False
                                 if msg.get("backend") == "real" and not msg.get("host"):
@@ -64,10 +67,11 @@ async def proxy_control_ws(
                             pass
                         await edge_ws.send(text)
                 except WebSocketDisconnect:
-                    try:
-                        await edge_ws.send(json.dumps({"type": "stop", "session_id": session_id}))
-                    except Exception:
-                        pass
+                    if ws_session.kind == "sim":
+                        try:
+                            await edge_ws.send(json.dumps({"type": "stop", "session_id": session_id}))
+                        except Exception:
+                            pass
 
             async def b_to_browser() -> None:
                 try:
@@ -107,7 +111,7 @@ async def proxy_control_ws(
                     {
                         "type": "event",
                         "session_id": session_id,
-                        "event": "session_stopped",
+                        "event": "control_link_lost" if ws_session.kind == "real" else "session_stopped",
                         "ts": 0,
                         "data": {"reason": "a_link_lost", "detail": str(exc)},
                     }

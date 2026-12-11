@@ -46,7 +46,51 @@ class DevContainerCreateRequest(BaseModel):
     name: str = ""
     robot_model: str = "g1_dex3"
     base_image_id: str = "mvp/g1-dev-base:1.0"
-    gpu_enabled: bool = False
+    gpu_enabled: bool = True
+
+
+class DevCheckReportRequest(BaseModel):
+    policy_mode: str = "vla_with_sonic"
+    entrypoint: str = "main:ExampleMyVLAPolicy"
+    code_sha256: str
+    model_version: str = "none"
+    env_hash: str = "unknown"
+    scene_version: str = "default"
+    slots: Optional[dict] = None
+    service_port: int = 6000
+    service_instance_id: Optional[str] = None
+    check_passed: bool = True
+    check_report: Optional[dict] = None
+
+
+class DevLaunchSimRequest(BaseModel):
+    service_instance_id: str
+    code_sha256: str
+    model_version: str = "none"
+    env_hash: str = "unknown"
+    policy_mode: str = "vla_with_sonic"
+    entrypoint: str = "main:ExampleMyVLAPolicy"
+    scene_version: str = "default"
+    slots: Optional[dict] = None
+    service_port: int = 6000
+    revision_id: Optional[str] = None
+    web_base_url: Optional[str] = None
+
+
+class DevLaunchRealRequest(BaseModel):
+    service_instance_id: str
+    code_sha256: str
+    model_version: str = "none"
+    env_hash: str = "unknown"
+    policy_mode: str = "vla_with_sonic"
+    scene_version: Optional[str] = None
+    revision_id: Optional[str] = None
+    station_id: Optional[str] = None
+    web_base_url: Optional[str] = None
+
+
+class DevRevisionSimVerifyRequest(BaseModel):
+    sim_session_id: Optional[str] = None
 
 
 class DevFreezeRequest(BaseModel):
@@ -82,6 +126,23 @@ def _extract_user_for_proxy(request: Request, original_uri: Optional[str] = None
     return user
 
 
+def _resolve_cli_or_user(container_id: str, request: Request) -> AuthUser:
+    """支持容器内 CLI 通过 X-TeleHub-Dev-Token 免密鉴权，或浏览器用户通过 Bearer/Cookie 鉴权。"""
+    dev_tok = request.headers.get("x-telehub-dev-token") or ""
+    if dev_tok.strip():
+        try:
+            return dev_container_manager.verify_dev_token(container_id, dev_tok)
+        except ResourceError as exc:
+            _raise_err(exc)
+    return _extract_user_for_proxy(request)
+
+
+def _public_api_url(request: Request) -> str:
+    scheme = "https" if request.url.scheme == "https" else "http"
+    host = request.headers.get("host", "127.0.0.1:8000")
+    return f"{scheme}://{host}"
+
+
 # ==================== REST 管理 API ====================
 
 
@@ -94,6 +155,7 @@ async def list_dev_containers(user: AuthUser = Depends(get_current_user)) -> dic
 @router.post("/api/dev-containers")
 async def create_dev_container(
     req: DevContainerCreateRequest,
+    request: Request,
     user: AuthUser = Depends(require_non_viewer),
 ) -> dict:
     try:
@@ -103,6 +165,7 @@ async def create_dev_container(
             robot_model=req.robot_model,
             base_image_id=req.base_image_id,
             gpu_enabled=req.gpu_enabled,
+            api_public_url=_public_api_url(request),
         )
     except ResourceError as exc:
         _raise_err(exc)
@@ -156,10 +219,15 @@ async def nginx_auth_request(
 @router.post("/api/dev-containers/{container_id}/start")
 async def resume_dev_container(
     container_id: str,
+    request: Request,
     user: AuthUser = Depends(require_non_viewer),
 ) -> dict:
     try:
-        container = await dev_container_manager.resume_container(container_id, user)
+        container = await dev_container_manager.resume_container(
+            container_id,
+            user,
+            api_public_url=_public_api_url(request),
+        )
     except ResourceError as exc:
         _raise_err(exc)
     return {"ok": True, "container": container, "quota": dev_container_manager.get_quota_summary(user)}
@@ -222,6 +290,130 @@ async def freeze_dev_container(
         "status": job.status,
         "ws_log_url": f"{ws_scheme}://{host}/ws/validations/{job.job_id}",
     }
+
+
+# ==================== MVP dev_live: 容器统一 CLI (check / sim / real) API ====================
+
+
+@router.get("/api/dev-containers/{container_id}/revisions")
+async def list_dev_revisions(container_id: str, request: Request) -> dict:
+    user = _resolve_cli_or_user(container_id, request)
+    try:
+        items = dev_container_manager.list_revisions(container_id, user)
+    except ResourceError as exc:
+        _raise_err(exc)
+    return {"ok": True, "items": items}
+
+
+@router.post("/api/dev-containers/{container_id}/check-report")
+async def submit_dev_check_report(
+    container_id: str,
+    req: DevCheckReportRequest,
+    request: Request,
+) -> dict:
+    user = _resolve_cli_or_user(container_id, request)
+    try:
+        rev = dev_container_manager.record_check_report(
+            container_id=container_id,
+            user=user,
+            policy_mode=req.policy_mode,
+            entrypoint=req.entrypoint,
+            code_sha256=req.code_sha256,
+            model_version=req.model_version,
+            env_hash=req.env_hash,
+            scene_version=req.scene_version,
+            slots=req.slots,
+            service_port=req.service_port,
+            check_passed=req.check_passed,
+            check_report=req.check_report,
+            service_instance_id=req.service_instance_id,
+        )
+    except ResourceError as exc:
+        _raise_err(exc)
+    return {"ok": True, "revision": rev}
+
+
+@router.post("/api/dev-containers/{container_id}/launch-sim")
+async def launch_dev_sim(
+    container_id: str,
+    req: DevLaunchSimRequest,
+    request: Request,
+) -> dict:
+    user = _resolve_cli_or_user(container_id, request)
+    try:
+        result = dev_container_manager.launch_sim_from_dev(
+            container_id=container_id,
+            user=user,
+            service_instance_id=req.service_instance_id,
+            code_sha256=req.code_sha256,
+            model_version=req.model_version,
+            env_hash=req.env_hash,
+            policy_mode=req.policy_mode,
+            entrypoint=req.entrypoint,
+            scene_version=req.scene_version,
+            slots=req.slots,
+            service_port=req.service_port,
+            revision_id=req.revision_id,
+            web_base_url=req.web_base_url,
+        )
+    except ResourceError as exc:
+        _raise_err(exc)
+    return result
+
+
+@router.post("/api/dev-containers/{container_id}/launch-real")
+async def launch_dev_real(
+    container_id: str,
+    req: DevLaunchRealRequest,
+    request: Request,
+) -> dict:
+    user = _resolve_cli_or_user(container_id, request)
+    try:
+        result = dev_container_manager.launch_real_from_dev(
+            container_id=container_id,
+            user=user,
+            service_instance_id=req.service_instance_id,
+            code_sha256=req.code_sha256,
+            model_version=req.model_version,
+            env_hash=req.env_hash,
+            policy_mode=req.policy_mode,
+            scene_version=req.scene_version,
+            revision_id=req.revision_id,
+            station_id=req.station_id,
+            web_base_url=req.web_base_url,
+        )
+    except ResourceError as exc:
+        _raise_err(exc)
+    return result
+
+
+@router.get("/api/dev-revisions/{revision_id}")
+async def get_dev_revision(
+    revision_id: str,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
+    try:
+        rev = dev_container_manager.get_revision(revision_id, user)
+    except ResourceError as exc:
+        _raise_err(exc)
+    return {"ok": True, "revision": rev}
+
+
+@router.post("/api/dev-revisions/{revision_id}/sim-verified")
+async def mark_dev_revision_sim_verified(
+    revision_id: str,
+    req: DevRevisionSimVerifyRequest = DevRevisionSimVerifyRequest(),
+    user: AuthUser = Depends(require_non_viewer),
+) -> dict:
+    try:
+        rev = dev_container_manager.mark_revision_sim_verified(
+            revision_id=revision_id,
+            user=user,
+            sim_session_id=req.sim_session_id,
+        )
+    except ResourceError as exc:
+        _raise_err(exc)
+    return {"ok": True, "revision": rev}
 
 
 # ==================== 全流式鉴权反代：/dev-env/{container_id}/* ====================

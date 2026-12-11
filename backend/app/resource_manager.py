@@ -22,6 +22,9 @@ from .config import settings
 from .db import SessionLocal
 from .edge_probe import EdgeReadiness, probe_edge_b
 from .models import (
+    DevContainer,
+    DevContainerStatus,
+    DevRuntimeRevision,
     LeaseStatus,
     PolicyArtifact,
     SceneArtifact,
@@ -60,6 +63,7 @@ class ActiveWsSession:
     station_id: Optional[str] = None
     policy_artifact_id: Optional[int] = None
     scene_artifact_id: Optional[int] = None
+    dev_revision_id: Optional[str] = None
 
 
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -148,9 +152,34 @@ class ResourceManager:
         edge_b_host: Optional[str] = None,
         policy_artifact_id: Optional[int] = None,
         scene_artifact_id: Optional[int] = None,
+        dev_revision_id: Optional[str] = None,
     ) -> SimSession:
+        if policy_artifact_id is not None and dev_revision_id is not None:
+            raise ResourceError(
+                400,
+                "RUNTIME_CONFLICT",
+                "policy_artifact_id 与 dev_revision_id 不可同时指定",
+            )
         host = (edge_b_host or settings.edge_b_host).strip()
         with SessionLocal() as db:
+            if dev_revision_id is not None:
+                rev = db.get(DevRuntimeRevision, dev_revision_id)
+                if rev is None:
+                    raise ResourceError(404, "DEV_REVISION_NOT_FOUND", "指定的开发容器运行版本不存在")
+                if rev.user_id != user.id and user.role != UserRole.ADMIN:
+                    raise ResourceError(403, "FORBIDDEN", "无权使用他人的开发容器运行版本")
+                if not rev.check_passed:
+                    raise ResourceError(
+                        409,
+                        "DEV_CHECK_REQUIRED",
+                        "请先在开发容器内执行 `telehub check` 并自检通过后再启动云仿真",
+                    )
+                container = db.get(DevContainer, rev.container_id)
+                if container is None or container.status != DevContainerStatus.RUNNING:
+                    raise ResourceError(409, "DEV_NOT_RUNNING", "关联开发容器未运行，请先唤醒容器")
+                host = container.edge_b_host
+                robot_model = rev.robot_model
+
             active_statuses = (SessionStatus.STARTING, SessionStatus.LIVE)
             active_count = db.execute(
                 select(func.count(SimSession.session_id)).where(
@@ -179,18 +208,29 @@ class ResourceManager:
                 tier=tier,
                 policy_artifact_id=policy_artifact_id,
                 scene_artifact_id=scene_artifact_id,
+                dev_revision_id=dev_revision_id,
                 status=SessionStatus.STARTING,
             )
             db.add(row)
             db.commit()
             db.refresh(row)
             station_logger.info(
-                "pool=sim event=session_created session_id=%s user=%s tier=%s host=%s",
+                "pool=sim event=session_created session_id=%s user=%s tier=%s host=%s dev_rev=%s",
                 sid,
                 user.username,
                 tier.value,
                 host,
+                dev_revision_id or "-",
             )
+            return row
+
+    def get_sim_session(self, session_id: str, user: Optional[AuthUser] = None) -> Optional[SimSession]:
+        with SessionLocal() as db:
+            row = db.get(SimSession, session_id)
+            if row is None:
+                return None
+            if user is not None and row.user_id != user.id and user.role != UserRole.ADMIN:
+                raise ResourceError(403, "FORBIDDEN", "无权访问他人的云仿真会话")
             return row
 
     def mark_sim_session_status(self, session_id: str, status: SessionStatus) -> bool:
@@ -251,6 +291,7 @@ class ResourceManager:
                         "status": s.status.value,
                         "policy_artifact_id": s.policy_artifact_id,
                         "scene_artifact_id": s.scene_artifact_id,
+                        "dev_revision_id": s.dev_revision_id,
                         "created_at": _ts(s.created_at) or 0.0,
                     }
                     for s, uname in rows
@@ -299,7 +340,82 @@ class ResourceManager:
         user: AuthUser,
         robot_model: str,
         policy_artifact_id: Optional[int],
+        dev_revision_id: Optional[str] = None,
+        live_probe: Optional[dict] = None,
     ) -> None:
+        if policy_artifact_id is not None and dev_revision_id is not None:
+            raise ResourceError(
+                400,
+                "RUNTIME_CONFLICT",
+                "policy_artifact_id 与 dev_revision_id 不可同时指定",
+            )
+
+        # ---- 分支 1：开发容器直连 (dev_live) 独立准入 + B 端实时运行指纹核验 ----
+        if dev_revision_id is not None:
+            rev = db.get(DevRuntimeRevision, dev_revision_id)
+            if rev is None:
+                raise ResourceError(404, "DEV_REVISION_NOT_FOUND", "指定的开发容器运行版本不存在")
+            if rev.user_id != user.id and user.role != UserRole.ADMIN:
+                raise ResourceError(403, "FORBIDDEN", "无权使用他人的开发容器运行版本")
+            if rev.robot_model != robot_model:
+                raise ResourceError(
+                    400,
+                    "ROBOT_MODEL_MISMATCH",
+                    f"运行版本绑定机型 ({rev.robot_model}) 与工位机型 ({robot_model}) 不匹配",
+                )
+            container = db.get(DevContainer, rev.container_id)
+            if container is None or container.status != DevContainerStatus.RUNNING:
+                raise ResourceError(409, "DEV_NOT_RUNNING", "关联开发容器未处于 RUNNING 状态，无法接入真机")
+            if not rev.check_passed:
+                raise ResourceError(
+                    403,
+                    "DEV_CHECK_REQUIRED",
+                    "第 1 道门禁未通过：该运行版本尚未提交通过 `telehub check` 容器自检报告",
+                )
+            if not rev.sim_verified:
+                raise ResourceError(
+                    403,
+                    "DEV_SIM_VERIFY_REQUIRED",
+                    "第 2 道门禁未通过：该运行版本尚未在云仿真中完成交互验收 (sim_verified)，请先执行 `telehub sim` 跑通并确认通过",
+                )
+            if not rev.service_instance_id:
+                raise ResourceError(
+                    409,
+                    "DEV_INSTANCE_UNBOUND",
+                    "该运行版本未绑定活跃策略服务实例，请先执行 `telehub sim` 启动策略服务并完成仿真验收",
+                )
+            # 真机申请租约时刻：必须实时核对 B 端回报的当前容器运行版本，杜绝“生成链接后改代码/换权重/重启服务”
+            if live_probe is None or not live_probe.get("healthy"):
+                detail = (live_probe or {}).get("detail") or "容器内策略推理服务未运行或健康检查失败"
+                raise ResourceError(
+                    409,
+                    "DEV_SERVICE_UNHEALTHY",
+                    f"无法核验容器内当前策略服务：{detail}（请确认 `telehub sim` / `telehub real` 进程仍在运行）",
+                )
+            mismatches: list[str] = []
+            checks = [
+                ("service_instance_id", rev.service_instance_id, live_probe.get("service_instance_id")),
+                ("code_sha256", rev.code_sha256, live_probe.get("code_sha256")),
+                ("model_version", rev.model_version, live_probe.get("model_version")),
+                ("env_hash", rev.env_hash, live_probe.get("env_hash")),
+                ("policy_mode", rev.policy_mode.value, live_probe.get("policy_mode")),
+                ("scene_version", rev.scene_version, live_probe.get("scene_version")),
+            ]
+            for field_name, expected, actual in checks:
+                if str(actual or "") != str(expected or ""):
+                    mismatches.append(f"{field_name}(预期={expected}, 当前={actual})")
+            if mismatches:
+                raise ResourceError(
+                    409,
+                    "DEV_RUNTIME_MISMATCH",
+                    "检测到当前容器运行版本与云仿真验收版本不一致，真机准入已拦截："
+                    + "；".join(mismatches)
+                    + "。请重新执行 `telehub check` 与 `telehub sim` 验收后再上真机。",
+                    details={"mismatches": mismatches, "revision_id": rev.id},
+                )
+            return
+
+        # ---- 分支 2：BYOC 压缩包 / 冻结快照 (PolicyArtifact) 原有双门禁 ----
         if policy_artifact_id is not None:
             art = db.get(PolicyArtifact, policy_artifact_id)
             if art is None:
@@ -480,6 +596,8 @@ class ResourceManager:
         station_id: str,
         user: AuthUser,
         policy_artifact_id: Optional[int] = None,
+        dev_revision_id: Optional[str] = None,
+        live_probe: Optional[dict] = None,
     ) -> StationLease:
         with SessionLocal() as db:
             self._expire_stale_leases(db)
@@ -487,7 +605,14 @@ class ResourceManager:
             if st is None:
                 raise ResourceError(404, "STATION_NOT_FOUND", f"工位 {station_id} 不存在")
 
-            self._check_policy_or_sim_clearance(db, user, st.robot_model, policy_artifact_id)
+            self._check_policy_or_sim_clearance(
+                db,
+                user,
+                st.robot_model,
+                policy_artifact_id,
+                dev_revision_id=dev_revision_id,
+                live_probe=live_probe,
+            )
 
             existing = db.execute(
                 select(StationLease, User.username)
@@ -510,15 +635,17 @@ class ResourceManager:
                 # Same user re-entering real session (e.g. after estop reset or from /m/stations allocate)
                 lease_row.session_id = f"real_{uuid4().hex[:10]}"
                 lease_row.policy_artifact_id = policy_artifact_id
+                lease_row.dev_revision_id = dev_revision_id
                 lease_row.last_active_at = utcnow()
                 st.ops_status = StationOpsStatus.IN_USE
                 db.commit()
                 db.refresh(lease_row)
                 station_logger.info(
-                    "pool=real station=%s event=lease_refreshed user=%s session_id=%s",
+                    "pool=real station=%s event=lease_refreshed user=%s session_id=%s dev_rev=%s",
                     station_id,
                     user.username,
                     lease_row.session_id,
+                    dev_revision_id or "-",
                 )
                 return lease_row
 
@@ -534,6 +661,7 @@ class ResourceManager:
                 user_id=user.id,
                 session_id=f"real_{uuid4().hex[:10]}",
                 policy_artifact_id=policy_artifact_id,
+                dev_revision_id=dev_revision_id,
                 status=LeaseStatus.ACTIVE,
                 last_active_at=utcnow(),
             )
@@ -546,10 +674,11 @@ class ResourceManager:
                 raise ResourceError(409, "LEASE_CONFLICT", f"真机工位 {station_id} 已被他人占用")
             db.refresh(lease)
             station_logger.info(
-                "pool=real station=%s event=lease_acquired user=%s session_id=%s",
+                "pool=real station=%s event=lease_acquired user=%s session_id=%s dev_rev=%s",
                 station_id,
                 user.username,
                 lease.session_id,
+                dev_revision_id or "-",
             )
             return lease
 
@@ -688,6 +817,7 @@ class ResourceManager:
                     edge_b_port=settings.edge_b_port,
                     policy_artifact_id=sim.policy_artifact_id,
                     scene_artifact_id=sim.scene_artifact_id,
+                    dev_revision_id=sim.dev_revision_id,
                 )
 
             real_row = db.execute(
@@ -716,6 +846,7 @@ class ResourceManager:
                     station_id=st.id,
                     policy_artifact_id=lease.policy_artifact_id,
                     scene_artifact_id=None,
+                    dev_revision_id=lease.dev_revision_id,
                 )
             return None
 
@@ -724,7 +855,37 @@ class ResourceManager:
         policy_artifact_id: Optional[int],
         scene_artifact_id: Optional[int],
         public_base_url: str,
+        dev_revision_id: Optional[str] = None,
     ) -> Optional[dict]:
+        # ---- 分支 1：开发容器直连 (dev_live) 显式运行时组装，不经过 PolicyArtifact/code_bundle ----
+        if dev_revision_id is not None:
+            with SessionLocal() as db:
+                rev = db.get(DevRuntimeRevision, dev_revision_id)
+                if rev is None:
+                    return None
+                return {
+                    "kind": "dev_live",
+                    "container_id": rev.container_id,
+                    "revision_id": rev.id,
+                    "robot_model": rev.robot_model,
+                    "policy_mode": rev.policy_mode.value,
+                    "entrypoint": rev.entrypoint,
+                    "policy_endpoint": f"http://{rev.container_id}:{rev.service_port}",
+                    "service_port": int(rev.service_port),
+                    "slots": rev.slots or {},
+                    "scene_version": rev.scene_version,
+                    "expected_fingerprint": {
+                        "container_id": rev.container_id,
+                        "service_instance_id": rev.service_instance_id,
+                        "code_sha256": rev.code_sha256,
+                        "model_version": rev.model_version,
+                        "env_hash": rev.env_hash,
+                        "policy_mode": rev.policy_mode.value,
+                        "scene_version": rev.scene_version,
+                    },
+                }
+
+        # ---- 分支 2：BYOC 压缩包 / 冻结快照运行时组装 ----
         if policy_artifact_id is None and scene_artifact_id is None:
             return None
         base = public_base_url.rstrip("/")
@@ -734,6 +895,7 @@ class ResourceManager:
             if pol is None and sc is None:
                 return None
             runtime: dict = {
+                "kind": "byoc",
                 "robot_model": pol.robot_model if pol else (sc.robot_model if sc else "g1_dex3"),
                 "image_id": (
                     (pol.frozen_image_id or pol.image_id)

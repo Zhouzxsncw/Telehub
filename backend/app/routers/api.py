@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from ..auth import AuthUser, get_optional_user, require_admin, require_non_viewer
 from ..config import settings
+from ..dev_container_manager import dev_container_manager
 from ..edge_probe import EdgeReadiness
 from ..models import SimTier, Station, StationOpsStatus
 from ..resource_manager import ResourceError, _ts, resource_manager
@@ -172,6 +173,35 @@ async def list_sim_sessions(
     return SimPoolSummary(**resource_manager.get_sim_pool_summary(edge_b_host))
 
 
+@router.get("/api/sim-sessions/{session_id}")
+async def get_sim_session_detail(
+    session_id: str,
+    request: Request,
+    user: AuthUser = Depends(require_non_viewer),
+) -> dict:
+    try:
+        sim = resource_manager.get_sim_session(session_id, user=user)
+    except ResourceError as exc:
+        _raise_resource_error(exc)
+    if sim is None:
+        raise HTTPException(status_code=404, detail={"code": "SIM_NOT_FOUND", "message": "云仿真会话不存在或已结束"})
+    scheme = "wss" if request.url.scheme == "https" else "ws"
+    host = request.headers.get("host", "localhost:8000")
+    return {
+        "session_id": sim.session_id,
+        "status": sim.status.value,
+        "robot_model": sim.robot_model,
+        "tier": sim.tier.value,
+        "policy_artifact_id": sim.policy_artifact_id,
+        "scene_artifact_id": sim.scene_artifact_id,
+        "dev_revision_id": sim.dev_revision_id,
+        "ws_control_url": f"{scheme}://{host}/ws/control?session_id={sim.session_id}",
+        "ws_video_url": f"{scheme}://{host}/ws/video?session_id={sim.session_id}",
+        "panoramic_whep_url": settings.mediamtx_panoramic_whep_url or None,
+        "pool": "sim",
+    }
+
+
 @router.post("/api/sim-sessions", response_model=LeaseResponse)
 async def create_sim_session(
     req: SimSessionCreateRequest,
@@ -186,6 +216,7 @@ async def create_sim_session(
             edge_b_host=req.edge_b_host,
             policy_artifact_id=req.policy_artifact_id,
             scene_artifact_id=req.scene_artifact_id,
+            dev_revision_id=req.dev_revision_id,
         )
     except ResourceError as exc:
         _raise_resource_error(exc)
@@ -268,6 +299,7 @@ async def acquire_lease(
                 edge_b_host=edge_b_host,
                 policy_artifact_id=req.policy_artifact_id,
                 scene_artifact_id=req.scene_artifact_id,
+                dev_revision_id=req.dev_revision_id,
             )
         except ResourceError as exc:
             _raise_resource_error(exc)
@@ -284,10 +316,16 @@ async def acquire_lease(
     # Layer 2: Physical Real Station Pool — strict 1:1 exclusive mutex + Sim-First gate!
     sid = req.station_id or resource_manager.DEFAULT_STATION_ID
     try:
+        live_probe = None
+        if req.dev_revision_id:
+            # 申请真机租约时刻，实时向 B 端探测容器当前运行版本指纹，覆盖“生成链接后又改代码/换权重/重启服务”
+            live_probe = await dev_container_manager.probe_revision_runtime(req.dev_revision_id)
         lease = resource_manager.acquire_real_lease(
             station_id=sid,
             user=user,
             policy_artifact_id=req.policy_artifact_id,
+            dev_revision_id=req.dev_revision_id,
+            live_probe=live_probe,
         )
     except ResourceError as exc:
         _raise_resource_error(exc)

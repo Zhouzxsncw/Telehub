@@ -417,6 +417,27 @@ async def run_mock_dev_rpc(ws, msg: dict) -> None:
                 "data": {"containers": items},
             },
         )
+    elif mtype == "dev_runtime_probe":
+        port = int(msg.get("port") or 6000)
+        probe_data: dict[str, Any] = {"healthy": False, "container_id": cid, "detail": "unreachable"}
+        # 优先尝试本机直连探测（方便单机联调 telehub_cli.py serve）
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2.0) as resp:
+                probe_data = json.loads(resp.read().decode("utf-8"))
+                probe_data.setdefault("healthy", True)
+                probe_data.setdefault("container_id", cid)
+        except Exception as exc:
+            probe_data = {"healthy": False, "container_id": cid, "detail": f"无法连接容器策略服务 :{port}: {exc}"}
+        await send_json(
+            ws,
+            {
+                "type": "event",
+                "event": "dev_runtime_probe_resp",
+                "ts": time.time(),
+                "data": probe_data,
+            },
+        )
     elif mtype == "dev_freeze":
         info = _mock_dev_containers.setdefault(cid, {"freeze_seq": 0})
         info["freeze_seq"] = int(info.get("freeze_seq", 0)) + 1
@@ -455,7 +476,14 @@ async def handle_control(ws) -> None:
         await run_mock_validation(ws, first_msg)
         return
 
-    if first_msg.get("type") in ("dev_start", "dev_stop", "dev_destroy", "dev_list", "dev_freeze"):
+    if first_msg.get("type") in (
+        "dev_start",
+        "dev_stop",
+        "dev_destroy",
+        "dev_list",
+        "dev_freeze",
+        "dev_runtime_probe",
+    ):
         await run_mock_dev_rpc(ws, first_msg)
         return
 

@@ -14,6 +14,7 @@ DEV_NET_NAME="telehub-dev-net"
 DEV_SUBNET="172.28.0.0/16"
 DEV_BRIDGE="br-telehub-dev"
 PLATFORM_A_IP="${PLATFORM_A_IP:-10.151.43.59}"
+PLATFORM_A_PORT="${PLATFORM_A_PORT:-8000}"
 # 如需放行内网自建 PyPI 镜像，可通过环境变量传入，例如 INTERNAL_PYPI_IP=10.151.43.59
 INTERNAL_PYPI_IP="${INTERNAL_PYPI_IP:-}"
 
@@ -43,7 +44,10 @@ add_rule -s "${DEV_SUBNET}" -d 192.168.0.0/16 -j DROP
 add_rule -s "${DEV_SUBNET}" -d 172.16.0.0/12  -j DROP
 add_rule -s "${DEV_SUBNET}" -d 10.0.0.0/8     -j DROP
 
-# (2) 如配置了内网 PyPI 镜像，可按需精准放行 80/443
+# (2) 精准放行开发容器访问 Platform A API 端口（供容器内 telehub check / sim / real 上报与建会话）
+add_rule -s "${DEV_SUBNET}" -d "${PLATFORM_A_IP}" -p tcp --dport "${PLATFORM_A_PORT}" -j ACCEPT
+
+# (2b) 如配置了内网 PyPI 镜像，可按需精准放行 80/443
 if [[ -n "${INTERNAL_PYPI_IP}" ]]; then
   add_rule -s "${DEV_SUBNET}" -d "${INTERNAL_PYPI_IP}" -p tcp -m multiport --dports 80,443 -j ACCEPT
 fi

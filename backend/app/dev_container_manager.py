@@ -26,14 +26,16 @@ from .db import SessionLocal
 from .models import (
     DevContainer,
     DevContainerStatus,
+    DevRuntimeRevision,
     PolicyArtifact,
     PolicyMode,
     SceneArtifact,
+    SimTier,
     User,
     UserRole,
     utcnow,
 )
-from .resource_manager import ResourceError
+from .resource_manager import ResourceError, resource_manager
 from .station_logger import station_logger
 from .validation_manager import ValidationJob, validation_manager
 
@@ -119,7 +121,36 @@ async def _send_b_dev_rpc(
         raise ResourceError(502, "EDGE_UNREACHABLE", f"无法连接 B 端 ({url}) 执行开发容器操作：{exc}")
 
 
-def container_to_dict(row: DevContainer, owner_name: str) -> dict[str, Any]:
+def revision_to_dict(rev: DevRuntimeRevision) -> dict[str, Any]:
+    return {
+        "id": rev.id,
+        "container_id": rev.container_id,
+        "user_id": rev.user_id,
+        "robot_model": rev.robot_model,
+        "policy_mode": rev.policy_mode.value,
+        "entrypoint": rev.entrypoint,
+        "service_port": int(rev.service_port),
+        "service_instance_id": rev.service_instance_id,
+        "code_sha256": rev.code_sha256,
+        "model_version": rev.model_version,
+        "env_hash": rev.env_hash,
+        "scene_version": rev.scene_version,
+        "slots": rev.slots or {},
+        "check_passed": bool(rev.check_passed),
+        "check_report": rev.check_report,
+        "sim_verified": bool(rev.sim_verified),
+        "sim_verified_at": _ts(rev.sim_verified_at),
+        "sim_session_id": rev.sim_session_id,
+        "created_at": _ts(rev.created_at),
+        "updated_at": _ts(rev.updated_at),
+    }
+
+
+def container_to_dict(
+    row: DevContainer,
+    owner_name: str,
+    latest_revision: Optional[DevRuntimeRevision] = None,
+) -> dict[str, Any]:
     is_running = row.status == DevContainerStatus.RUNNING
     route_path = row.route_path or f"/dev-env/{row.id}/"
     ide_url = f"/dev-env/{row.id}/?folder=/workspace" if is_running else None
@@ -140,6 +171,7 @@ def container_to_dict(row: DevContainer, owner_name: str) -> dict[str, Any]:
         "gpu_enabled": row.gpu_enabled,
         "status": row.status.value,
         "ide_proxy_url": ide_url,
+        "latest_revision": revision_to_dict(latest_revision) if latest_revision is not None else None,
         "last_active_at": _ts(row.last_active_at),
         "stopped_at": _ts(row.stopped_at),
         "created_at": _ts(row.created_at),
@@ -203,15 +235,16 @@ class DevContainerManager:
         to_destroy: list[tuple[str, str]] = []
 
         with SessionLocal() as db:
-            running = db.execute(
-                select(DevContainer).where(DevContainer.status == DevContainerStatus.RUNNING)
-            ).scalars().all()
-            for c in running:
-                last_act = _as_utc(c.last_active_at) or _as_utc(c.created_at)
-                if last_act is not None and last_act < idle_cutoff:
-                    c.status = DevContainerStatus.STOPPED
-                    c.stopped_at = now
-                    to_stop.append((c.id, c.edge_b_host))
+            if settings.dev_idle_timeout_sec > 0:
+                running = db.execute(
+                    select(DevContainer).where(DevContainer.status == DevContainerStatus.RUNNING)
+                ).scalars().all()
+                for c in running:
+                    last_act = _as_utc(c.last_active_at) or _as_utc(c.created_at)
+                    if last_act is not None and last_act < idle_cutoff:
+                        c.status = DevContainerStatus.STOPPED
+                        c.stopped_at = now
+                        to_stop.append((c.id, c.edge_b_host))
 
             stopped = db.execute(
                 select(DevContainer).where(DevContainer.status == DevContainerStatus.STOPPED)
@@ -360,8 +393,30 @@ class DevContainerManager:
             if user.role != UserRole.ADMIN:
                 stmt = stmt.where(DevContainer.user_id == user.id)
             rows = db.execute(stmt).all()
-            items = [container_to_dict(c, uname) for c, uname in rows]
+            cids = [c.id for c, _ in rows]
+            latest_map: dict[str, DevRuntimeRevision] = {}
+            if cids:
+                revs = db.execute(
+                    select(DevRuntimeRevision)
+                    .where(DevRuntimeRevision.container_id.in_(cids))
+                    .order_by(DevRuntimeRevision.created_at.desc())
+                ).scalars().all()
+                for r in revs:
+                    if r.container_id not in latest_map:
+                        latest_map[r.container_id] = r
+            items = [container_to_dict(c, uname, latest_map.get(c.id)) for c, uname in rows]
         return items, self.get_quota_summary(user)
+
+    @staticmethod
+    def _build_container_env(cid: str, token: str, api_public_url: Optional[str]) -> dict[str, str]:
+        api_base = (settings.api_public_url or api_public_url or "http://127.0.0.1:8000").rstrip("/")
+        return {
+            "TELEHUB_API_URL": api_base,
+            "TELEHUB_CONTAINER_ID": cid,
+            "TELEHUB_DEV_TOKEN": token,
+            "TELEHUB_POLICY_PORT": str(settings.dev_policy_port),
+            "TELEHUB_WEB_URL": settings.web_base_url.rstrip("/"),
+        }
 
     async def create_and_start(
         self,
@@ -370,7 +425,8 @@ class DevContainerManager:
         name: str,
         robot_model: str,
         base_image_id: str,
-        gpu_enabled: bool = False,
+        gpu_enabled: bool = True,
+        api_public_url: Optional[str] = None,
     ) -> dict[str, Any]:
         if robot_model not in ROBOT_MODEL_IDS:
             raise ResourceError(400, "INVALID_ROBOT", f"不支持的机型：{robot_model}")
@@ -444,6 +500,8 @@ class DevContainerManager:
                     "robot_model": robot_model,
                     "gpu_enabled": bool(gpu_enabled and settings.dev_allow_gpu),
                     "access_token": gen_token,
+                    "env": self._build_container_env(cid, gen_token, api_public_url),
+                    "policy_port": settings.dev_policy_port,
                 },
                 expect_events=("dev_ready",),
                 timeout_s=45.0,
@@ -492,7 +550,12 @@ class DevContainerManager:
             )
             return container_to_dict(row, user.username)
 
-    async def resume_container(self, container_id: str, user: AuthUser) -> dict[str, Any]:
+    async def resume_container(
+        self,
+        container_id: str,
+        user: AuthUser,
+        api_public_url: Optional[str] = None,
+    ) -> dict[str, Any]:
         with SessionLocal() as db:
             row = db.get(DevContainer, container_id)
             if row is None or row.status in (DevContainerStatus.DELETED, DevContainerStatus.DELETING):
@@ -545,6 +608,8 @@ class DevContainerManager:
                     "robot_model": robot_model,
                     "gpu_enabled": gpu_enabled,
                     "access_token": token,
+                    "env": self._build_container_env(container_id, token, api_public_url),
+                    "policy_port": settings.dev_policy_port,
                 },
                 expect_events=("dev_ready",),
                 timeout_s=45.0,
@@ -776,6 +841,387 @@ class DevContainerManager:
                 access_token=row.access_token or "",
                 legacy_ide_port=row.ide_port,
             )
+
+    # ==================== MVP dev_live: 容器直连运行版本与统一 CLI 联动 ====================
+
+    def verify_dev_token(self, container_id: str, dev_token: str) -> AuthUser:
+        clean_tok = (dev_token or "").strip()
+        if not clean_tok:
+            raise ResourceError(401, "DEV_TOKEN_MISSING", "缺少 X-TeleHub-Dev-Token")
+        with SessionLocal() as db:
+            row = db.get(DevContainer, container_id)
+            if row is None or row.status != DevContainerStatus.RUNNING:
+                raise ResourceError(404, "DEV_NOT_RUNNING", "开发容器不存在或未运行")
+            if not row.access_token or not secrets.compare_digest(row.access_token, clean_tok):
+                raise ResourceError(401, "DEV_TOKEN_INVALID", "开发容器 Token 校验失败")
+            owner = db.get(User, row.user_id)
+            if owner is None:
+                raise ResourceError(404, "USER_NOT_FOUND", "容器所属用户不存在")
+            row.last_active_at = utcnow()
+            db.commit()
+            return AuthUser(id=owner.id, username=owner.username, role=owner.role)
+
+    async def probe_dev_runtime(
+        self,
+        edge_b_host: str,
+        edge_b_port: int,
+        container_id: str,
+        port: int = 6000,
+    ) -> dict[str, Any]:
+        """向 B 端请求实时探测容器内策略服务 `/health` 当前运行版本指纹。"""
+        try:
+            data = await _send_b_dev_rpc(
+                edge_b_host,
+                edge_b_port,
+                {
+                    "type": "dev_runtime_probe",
+                    "container_id": container_id,
+                    "port": int(port),
+                },
+                expect_events=("dev_runtime_probe_resp",),
+                timeout_s=8.0,
+            )
+            return data if isinstance(data, dict) else {"healthy": False, "detail": "B 端返回无效探测结果"}
+        except ResourceError as exc:
+            return {"healthy": False, "detail": exc.message, "error_code": exc.code}
+
+    async def probe_revision_runtime(self, revision_id: str) -> dict[str, Any]:
+        with SessionLocal() as db:
+            rev = db.get(DevRuntimeRevision, revision_id)
+            if rev is None:
+                raise ResourceError(404, "DEV_REVISION_NOT_FOUND", "指定的开发容器运行版本不存在")
+            container = db.get(DevContainer, rev.container_id)
+            if container is None or container.status != DevContainerStatus.RUNNING:
+                raise ResourceError(409, "DEV_NOT_RUNNING", "关联开发容器未运行，无法核验运行版本")
+            host = container.edge_b_host
+            cid = container.id
+            port = int(rev.service_port or settings.dev_policy_port)
+        return await self.probe_dev_runtime(host, settings.edge_b_port, cid, port)
+
+    def list_revisions(self, container_id: str, user: AuthUser) -> list[dict[str, Any]]:
+        with SessionLocal() as db:
+            container = db.get(DevContainer, container_id)
+            if container is None:
+                raise ResourceError(404, "DEV_NOT_FOUND", "开发容器不存在")
+            if container.user_id != user.id and user.role != UserRole.ADMIN:
+                raise ResourceError(403, "FORBIDDEN", "无权查看他人的开发容器记录")
+            rows = db.execute(
+                select(DevRuntimeRevision)
+                .where(DevRuntimeRevision.container_id == container_id)
+                .order_by(DevRuntimeRevision.created_at.desc())
+                .limit(20)
+            ).scalars().all()
+            return [revision_to_dict(r) for r in rows]
+
+    def get_revision(self, revision_id: str, user: AuthUser) -> dict[str, Any]:
+        with SessionLocal() as db:
+            rev = db.get(DevRuntimeRevision, revision_id)
+            if rev is None:
+                raise ResourceError(404, "DEV_REVISION_NOT_FOUND", "开发容器运行版本不存在")
+            if rev.user_id != user.id and user.role != UserRole.ADMIN:
+                raise ResourceError(403, "FORBIDDEN", "无权查看他人的运行版本")
+            return revision_to_dict(rev)
+
+    def record_check_report(
+        self,
+        *,
+        container_id: str,
+        user: AuthUser,
+        policy_mode: str,
+        entrypoint: str,
+        code_sha256: str,
+        model_version: str,
+        env_hash: str,
+        scene_version: str,
+        slots: Optional[dict[str, Any]],
+        service_port: int,
+        check_passed: bool,
+        check_report: Optional[dict[str, Any]],
+        service_instance_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        clean_ep = entrypoint.strip()
+        clean_code_sha = code_sha256.strip()
+        if not clean_ep or ":" not in clean_ep:
+            raise ResourceError(400, "INVALID_ENTRYPOINT", "entrypoint 必须为 module:ClassName 格式")
+        if not clean_code_sha:
+            raise ResourceError(400, "INVALID_CODE_HASH", "code_sha256 不能为空")
+        try:
+            mode_enum = PolicyMode(policy_mode)
+        except ValueError:
+            raise ResourceError(400, "INVALID_MODE", f"不支持的控制模式：{policy_mode}")
+
+        with SessionLocal() as db:
+            container = db.get(DevContainer, container_id)
+            if container is None or container.status != DevContainerStatus.RUNNING:
+                raise ResourceError(409, "DEV_NOT_RUNNING", "开发容器未处于 RUNNING 状态")
+            if container.user_id != user.id and user.role != UserRole.ADMIN:
+                raise ResourceError(403, "FORBIDDEN", "无权操作他人的开发容器")
+
+            rev_id = f"rev_{uuid4().hex[:10]}"
+            now = utcnow()
+            rev = DevRuntimeRevision(
+                id=rev_id,
+                container_id=container.id,
+                user_id=container.user_id,
+                robot_model=container.robot_model,
+                policy_mode=mode_enum,
+                entrypoint=clean_ep,
+                service_port=int(service_port or settings.dev_policy_port),
+                service_instance_id=(service_instance_id or "").strip() or None,
+                code_sha256=clean_code_sha,
+                model_version=(model_version or "none").strip(),
+                env_hash=(env_hash or "unknown").strip(),
+                scene_version=(scene_version or "default").strip(),
+                slots=slots or {},
+                check_passed=bool(check_passed),
+                check_report=check_report or {},
+                sim_verified=False,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(rev)
+            container.last_active_at = now
+            db.commit()
+            db.refresh(rev)
+            station_logger.info(
+                "dev_container=%s event=check_report rev=%s passed=%s code=%s model=%s",
+                container.id,
+                rev.id,
+                rev.check_passed,
+                rev.code_sha256[:12],
+                rev.model_version[:24],
+            )
+            return revision_to_dict(rev)
+
+    def launch_sim_from_dev(
+        self,
+        *,
+        container_id: str,
+        user: AuthUser,
+        service_instance_id: str,
+        code_sha256: str,
+        model_version: str,
+        env_hash: str,
+        policy_mode: str,
+        entrypoint: str,
+        scene_version: str,
+        slots: Optional[dict[str, Any]],
+        service_port: int,
+        revision_id: Optional[str] = None,
+        web_base_url: Optional[str] = None,
+    ) -> dict[str, Any]:
+        clean_inst = (service_instance_id or "").strip()
+        if not clean_inst:
+            raise ResourceError(400, "MISSING_INSTANCE_ID", "必须提供活跃策略服务的 service_instance_id")
+
+        with SessionLocal() as db:
+            container = db.get(DevContainer, container_id)
+            if container is None or container.status != DevContainerStatus.RUNNING:
+                raise ResourceError(409, "DEV_NOT_RUNNING", "开发容器未运行")
+            if container.user_id != user.id and user.role != UserRole.ADMIN:
+                raise ResourceError(403, "FORBIDDEN", "无权操作他人的开发容器")
+
+            rev: Optional[DevRuntimeRevision] = None
+            if revision_id:
+                rev = db.get(DevRuntimeRevision, revision_id)
+                if rev is not None and rev.container_id != container.id:
+                    rev = None
+            if rev is None:
+                rev = db.execute(
+                    select(DevRuntimeRevision)
+                    .where(
+                        DevRuntimeRevision.container_id == container.id,
+                        DevRuntimeRevision.check_passed.is_(True),
+                    )
+                    .order_by(DevRuntimeRevision.created_at.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+
+            if rev is None or not rev.check_passed:
+                raise ResourceError(
+                    409,
+                    "DEV_CHECK_REQUIRED",
+                    "请先运行 `telehub check` 并自检通过后再启动云仿真",
+                )
+
+            # 核对代码/模型/依赖/模式是否与刚通过 check 的版本一致（场景允许用户在 sim 时指定并绑定）
+            diffs: list[str] = []
+            for fname, expected, actual in [
+                ("code_sha256", rev.code_sha256, code_sha256),
+                ("model_version", rev.model_version, model_version),
+                ("env_hash", rev.env_hash, env_hash),
+                ("policy_mode", rev.policy_mode.value, policy_mode),
+                ("entrypoint", rev.entrypoint, entrypoint),
+            ]:
+                if str(actual or "").strip() != str(expected or "").strip():
+                    diffs.append(fname)
+            if diffs:
+                raise ResourceError(
+                    409,
+                    "DEV_CHECK_STALE",
+                    f"检测到 {', '.join(diffs)} 在自检后发生变更，请先重新运行 `telehub check`",
+                    details={"changed_fields": diffs},
+                )
+
+            # 绑定本次实际跑云仿真的运行实例与场景版本；若运行实例或场景变更，须重新完成仿真验收
+            clean_scene = (scene_version or rev.scene_version or "default").strip()
+            if (
+                rev.service_instance_id != clean_inst
+                or rev.scene_version != clean_scene
+                or int(rev.service_port) != int(service_port or settings.dev_policy_port)
+            ):
+                rev.service_instance_id = clean_inst
+                rev.scene_version = clean_scene
+                rev.service_port = int(service_port or settings.dev_policy_port)
+                if slots is not None:
+                    rev.slots = slots
+                rev.sim_verified = False
+                rev.sim_verified_at = None
+                rev.sim_session_id = None
+            rev.updated_at = utcnow()
+            container.last_active_at = utcnow()
+            db.commit()
+            db.refresh(rev)
+            rev_dict = revision_to_dict(rev)
+            edge_b_host = container.edge_b_host
+            robot_model = rev.robot_model
+
+        sim = resource_manager.create_sim_session(
+            user=user,
+            robot_model=robot_model,
+            tier=SimTier.HEAVY,
+            edge_b_host=edge_b_host,
+            dev_revision_id=rev_dict["id"],
+        )
+        wbase = (web_base_url or settings.web_base_url).rstrip("/")
+        sim_url = f"{wbase}/m/workspace?route=sim&session={sim.session_id}&dev_rev={rev_dict['id']}"
+        return {
+            "ok": True,
+            "session_id": sim.session_id,
+            "revision": rev_dict,
+            "sim_url": sim_url,
+        }
+
+    def mark_revision_sim_verified(
+        self,
+        *,
+        revision_id: str,
+        user: AuthUser,
+        sim_session_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        with SessionLocal() as db:
+            rev = db.get(DevRuntimeRevision, revision_id)
+            if rev is None:
+                raise ResourceError(404, "DEV_REVISION_NOT_FOUND", "开发容器运行版本不存在")
+            if rev.user_id != user.id and user.role != UserRole.ADMIN:
+                raise ResourceError(403, "FORBIDDEN", "无权确认他人的开发容器运行版本")
+            if not rev.check_passed:
+                raise ResourceError(
+                    409,
+                    "DEV_CHECK_REQUIRED",
+                    "请先提交通过 `telehub check` 自检报告后再确认仿真通过",
+                )
+            if not rev.service_instance_id:
+                raise ResourceError(
+                    409,
+                    "DEV_INSTANCE_UNBOUND",
+                    "该版本尚未通过 `telehub sim` 绑定实际运行的策略服务实例",
+                )
+            now = utcnow()
+            rev.sim_verified = True
+            rev.sim_verified_at = now
+            if sim_session_id:
+                rev.sim_session_id = sim_session_id
+            rev.updated_at = now
+            db.commit()
+            db.refresh(rev)
+            station_logger.info(
+                "dev_container=%s event=dev_rev_sim_verified rev=%s inst=%s session=%s",
+                rev.container_id,
+                rev.id,
+                rev.service_instance_id,
+                rev.sim_session_id or "-",
+            )
+            return revision_to_dict(rev)
+
+    def launch_real_from_dev(
+        self,
+        *,
+        container_id: str,
+        user: AuthUser,
+        service_instance_id: str,
+        code_sha256: str,
+        model_version: str,
+        env_hash: str,
+        policy_mode: str,
+        scene_version: Optional[str] = None,
+        revision_id: Optional[str] = None,
+        station_id: Optional[str] = None,
+        web_base_url: Optional[str] = None,
+    ) -> dict[str, Any]:
+        with SessionLocal() as db:
+            container = db.get(DevContainer, container_id)
+            if container is None or container.status != DevContainerStatus.RUNNING:
+                raise ResourceError(409, "DEV_NOT_RUNNING", "开发容器未运行")
+            if container.user_id != user.id and user.role != UserRole.ADMIN:
+                raise ResourceError(403, "FORBIDDEN", "无权操作他人的开发容器")
+
+            rev: Optional[DevRuntimeRevision] = None
+            if revision_id:
+                rev = db.get(DevRuntimeRevision, revision_id)
+                if rev is not None and rev.container_id != container.id:
+                    rev = None
+            if rev is None:
+                rev = db.execute(
+                    select(DevRuntimeRevision)
+                    .where(
+                        DevRuntimeRevision.container_id == container.id,
+                        DevRuntimeRevision.sim_verified.is_(True),
+                    )
+                    .order_by(DevRuntimeRevision.sim_verified_at.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+
+            if rev is None or not rev.sim_verified:
+                raise ResourceError(
+                    403,
+                    "DEV_SIM_VERIFY_REQUIRED",
+                    "当前容器尚无已通过云仿真验收的版本，请先运行 `telehub sim` 并在网页端确认仿真通过",
+                )
+
+            diffs: list[str] = []
+            checks = [
+                ("service_instance_id", rev.service_instance_id, service_instance_id),
+                ("code_sha256", rev.code_sha256, code_sha256),
+                ("model_version", rev.model_version, model_version),
+                ("env_hash", rev.env_hash, env_hash),
+                ("policy_mode", rev.policy_mode.value, policy_mode),
+            ]
+            if scene_version:
+                checks.append(("scene_version", rev.scene_version, scene_version))
+            for fname, expected, actual in checks:
+                if str(actual or "").strip() != str(expected or "").strip():
+                    diffs.append(fname)
+            if diffs:
+                raise ResourceError(
+                    409,
+                    "DEV_RUNTIME_MISMATCH",
+                    f"当前运行指纹与云仿真验收版本不一致 ({', '.join(diffs)})，请先重跑 `telehub check` 与 `telehub sim` 验收后再上真机",
+                    details={"changed_fields": diffs, "revision_id": rev.id},
+                )
+            rev_dict = revision_to_dict(rev)
+
+        wbase = (web_base_url or settings.web_base_url).rstrip("/")
+        qs = f"route=real&dev_rev={rev_dict['id']}"
+        if station_id:
+            qs += f"&station={station_id.strip()}"
+        real_url = f"{wbase}/m/workspace?{qs}"
+        return {
+            "ok": True,
+            "revision": rev_dict,
+            "real_url": real_url,
+            "note": "请在浏览器打开链接选择空闲物理工位；申请真机租约时平台将实时向 B 端二次核验容器运行指纹。",
+        }
 
 
 dev_container_manager = DevContainerManager()

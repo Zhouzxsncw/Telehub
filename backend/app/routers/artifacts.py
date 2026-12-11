@@ -192,6 +192,28 @@ async def get_vla_sdk_template() -> PlainTextResponse:
     )
 
 
+@router.get("/api/sdk/telehub-cli")
+async def get_telehub_cli_script() -> PlainTextResponse:
+    cli_path = Path(__file__).resolve().parents[3] / "sdk" / "telehub_cli.py"
+    if not cli_path.is_file():
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "telehub_cli.py 未找到"})
+    return PlainTextResponse(
+        content=cli_path.read_text(encoding="utf-8"),
+        headers={"Content-Disposition": 'attachment; filename="telehub_cli.py"'},
+    )
+
+
+@router.get("/api/sdk/start-here")
+async def get_start_here_guide() -> PlainTextResponse:
+    doc_path = Path(__file__).resolve().parents[3] / "sdk" / "START_HERE.md"
+    if not doc_path.is_file():
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "START_HERE.md 未找到"})
+    return PlainTextResponse(
+        content=doc_path.read_text(encoding="utf-8"),
+        headers={"Content-Disposition": 'attachment; filename="START_HERE.md"'},
+    )
+
+
 @router.get("/files/{kind}/{filename}")
 async def download_artifact_file(kind: str, filename: str) -> FileResponse:
     if kind not in ("policies", "scenes") or not _SAFE_FILENAME_RE.match(filename):

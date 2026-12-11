@@ -226,6 +226,9 @@ class SimSession(Base):
     scene_artifact_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("scene_artifacts.id"), nullable=True
     )
+    dev_revision_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("dev_runtime_revisions.id"), nullable=True
+    )
 
     status: Mapped[SessionStatus] = mapped_column(
         _value_enum(SessionStatus), default=SessionStatus.STARTING, index=True, nullable=False
@@ -245,6 +248,9 @@ class StationLease(Base):
     session_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     policy_artifact_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("policy_artifacts.id"), nullable=True
+    )
+    dev_revision_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("dev_runtime_revisions.id"), nullable=True
     )
 
     status: Mapped[LeaseStatus] = mapped_column(
@@ -291,3 +297,50 @@ class DevContainer(Base):
     last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     stopped_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DevRuntimeRevision(Base):
+    """
+    开发容器直连运行版本（dev_live）独立准入与仿真验收记录：
+    - 与 BYOC 压缩包 PolicyArtifact 彻底隔离，不混用 verified 语义
+    - 绑定容器 + 运行实例 + 代码哈希 + 权重版本 + 依赖环境哈希 + 策略模式 + 仿真场景版本
+    - 真机申请租约时，Platform A 实时向 B 端探测当前容器策略服务指纹并核对与 sim_verified 版本一致
+    """
+
+    __tablename__ = "dev_runtime_revisions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # e.g. "rev_a1b2c3d4"
+    container_id: Mapped[str] = mapped_column(
+        ForeignKey("dev_containers.id"), index=True, nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
+    robot_model: Mapped[str] = mapped_column(String(64), nullable=False, default="g1_dex3")
+    policy_mode: Mapped[PolicyMode] = mapped_column(
+        _value_enum(PolicyMode), default=PolicyMode.VLA_WITH_SONIC, nullable=False
+    )
+    entrypoint: Mapped[str] = mapped_column(String(128), nullable=False, default="main:ExampleMyVLAPolicy")
+    service_port: Mapped[int] = mapped_column(Integer, default=6000, nullable=False)
+    service_instance_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    # 完整版本指纹（覆盖代码、模型、依赖、场景）
+    code_sha256: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    model_version: Mapped[str] = mapped_column(String(128), nullable=False, default="none")
+    env_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="unknown")
+    scene_version: Mapped[str] = mapped_column(String(128), nullable=False, default="default")
+    slots: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+
+    # 第 1 道：容器内 telehub check 自检报告（显式区分于 BYOC verified）
+    check_passed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    check_report: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+
+    # 第 2 道：云仿真交互验收记录（绑定此具体 revision_id 与运行实例）
+    sim_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    sim_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    sim_session_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        Index("ix_dev_rev_container_created", "container_id", "created_at"),
+    )

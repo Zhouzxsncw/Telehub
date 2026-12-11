@@ -38,7 +38,7 @@ export default function DevContainerPanel() {
   const [cName, setCName] = useState("");
   const [cRobot, setCRobot] = useState("g1_dex3");
   const [cImage, setCImage] = useState("mvp/g1-dev-base:1.0");
-  const [cGpu, setCGpu] = useState(false);
+  const [cGpu, setCGpu] = useState(true);
 
   // Active embedded IDE & freeze modal & destroy confirmation modal
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -124,7 +124,7 @@ export default function DevContainerPanel() {
       setCName("");
       setActiveId(res.container.id);
       setNotice(
-        `开发容器 ${res.container.id} 已通过 B 端单网关 (:8770) 启动，支持 20 GB+ VLA 权重流式上传（单卷上限 100 GB）。`,
+        `开发容器 ${res.container.id} 已启动（GPU ${res.container.gpu_enabled ? "已挂载" : "未挂载"} · 单卷上限 ${formatGb(res.container.disk_quota_mb)}）。在 IDE 终端阅读 START_HERE.md 后，依次运行 telehub check → telehub sim → telehub real 即可直连仿真与真机。`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "启动开发容器失败");
@@ -234,11 +234,13 @@ export default function DevContainerPanel() {
           borderColor: "#bfdbfe",
           background: "#eff6ff",
           color: "#1e40af",
-          lineHeight: 1.6,
+          lineHeight: 1.65,
         }}
       >
-        <b>单网关流式架构（支持 20 GB+ VLA 权重）与真机强隔离：</b>
-        开发容器运行在 B 端 <code>telehub-dev-net</code> 内部网络，统一经 <code>:8770</code> 单网关零拷贝流式传输（单卷配额 <b>100 GB</b>，默认 <b>CPU-only</b> 保护 4090 真机显存，30 分钟无操作自动休眠、7 天自动清理）。完成后点击<b>「冻结版本并提交验证」</b>进入 <b>① 冒烟 → ② 云仿真 → ③ 真机</b> 流水线。
+        <b>MVP 云端开发直连模式（dev_live · 支持 20 GB+ 双 VLA 常驻显存 · 免冻结重打包）：</b>
+        开发容器运行在 B 端 <code>telehub-dev-net</code>，默认开放 <b>GPU</b>、<b>200 GB</b> 持久卷、外网 <code>pip install</code>（同时严格阻断真机 Orin 网段），不强制自动休眠。
+        在 IDE 中放入 <code>/workspace/code</code>、<code>/workspace/models</code>、<code>/workspace/scene</code> 后，终端依次执行{" "}
+        <code>telehub check</code>（容器内自检）→ <code>telehub sim</code>（直连云仿真并输出链接）→ <code>telehub real</code>（选物理工位并实时核对代码/权重/环境指纹后上真机）。
       </div>
 
       {/* Quota Summary Strip */}
@@ -285,7 +287,7 @@ export default function DevContainerPanel() {
             className="chip"
             style={{ marginLeft: "auto", background: "var(--accent-soft)", color: "var(--accent-strong)" }}
           >
-            {quota.gpu_allowed ? "管理员已开放按需 GPU" : "CPU-only（2C / 8G · 保护真机 4090 显存）"}
+            {quota.gpu_allowed ? "MVP 已开放 GPU（支持 Pick+Place 双 VLA 常驻）" : "CPU-only 模式"}
           </span>
         </div>
       )}
@@ -337,9 +339,40 @@ export default function DevContainerPanel() {
       )}
 
       <div className="panel">
-        <div className="panel-head">
-          <span>新建云端开发容器（Dev Container · 100 GB 持久化 /workspace）</span>
-          <div className="sp" style={{ display: "flex", gap: 6 }}>
+        <div className="panel-head" style={{ height: "auto", minHeight: 42, padding: "6px 12px", flexWrap: "wrap", gap: 6 }}>
+          <span>新建云端开发容器（Dev Container · {formatGb(quota?.disk_quota_mb ?? 204800)} 持久化 /workspace）</span>
+          <div className="sp" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <a
+              className="btn"
+              style={{ height: 26, fontSize: 11.5 }}
+              href={devContainersApi.startHereDownloadUrl()}
+              download="START_HERE.md"
+            >
+              下载 START_HERE.md
+            </a>
+            <a
+              className="btn"
+              style={{ height: 26, fontSize: 11.5 }}
+              href={devContainersApi.telehubCliDownloadUrl()}
+              download="telehub_cli.py"
+            >
+              下载 telehub CLI
+            </a>
+            <a
+              className="btn"
+              style={{ height: 26, fontSize: 11.5 }}
+              href={artifactsApi.sdkDownloadUrl()}
+              download="tongrobot_vla_sdk.py"
+            >
+              下载 SDK 模板
+            </a>
+            <Link
+              className="btn"
+              style={{ height: 26, fontSize: 11.5 }}
+              href="/m/guide?tab=cloud-policy"
+            >
+              云端开发指南
+            </Link>
             <button
               type="button"
               className="btn"
@@ -410,7 +443,7 @@ export default function DevContainerPanel() {
               }}
             >
               <input type="checkbox" checked={cGpu} onChange={(e) => setCGpu(e.target.checked)} />
-              <span>挂载 GPU（仅调试推理时勾选）</span>
+              <span>挂载 GPU（默认开启 · 支持 Pick+Place 双 VLA 常驻推理）</span>
             </label>
           )}
           <div>
@@ -440,23 +473,35 @@ export default function DevContainerPanel() {
             <span className="chip mono">
               磁盘 {formatGb(activeContainer.disk_used_mb)} / {formatGb(activeContainer.disk_quota_mb)}
             </span>
+            <span className="chip mono" style={{ background: "#ecfdf5", color: "#15803d", borderColor: "#86efac" }}>
+              终端: telehub check → telehub sim → telehub real
+            </span>
             <div className="sp" style={{ flexWrap: "wrap" }}>
+              {activeContainer.latest_revision?.sim_verified && (
+                <Link
+                  className="btn primary"
+                  style={{ height: 28, fontSize: 11.5 }}
+                  href={`/m/workspace?route=real&dev_rev=${encodeURIComponent(activeContainer.latest_revision.id)}`}
+                >
+                  前往真机选工位 →
+                </Link>
+              )}
               <button
                 type="button"
-                className="btn primary"
+                className="btn"
                 style={{ height: 28, fontSize: 11.5 }}
                 disabled={activeContainer.disk_used_mb >= activeContainer.disk_quota_mb}
                 title={
                   activeContainer.disk_used_mb >= activeContainer.disk_quota_mb
-                    ? "磁盘已满 100 GB，请先清理临时文件后再冻结"
-                    : undefined
+                    ? "磁盘已满，请先清理临时文件后再冻结"
+                    : "可选：仅需要归档为静态 BYOC 策略包时使用；日常开发请直接使用 telehub sim / real"
                 }
                 onClick={() => {
                   setFName(fName || `${activeContainer.name}-v1`);
                   setFreezeOpen((v) => !v);
                 }}
               >
-                {freezeOpen ? "收起冻结表单" : "冻结版本并提交验证"}
+                {freezeOpen ? "收起冻结表单" : "归档冻结（可选 BYOC）"}
               </button>
               <a
                 className="btn"
@@ -697,9 +742,63 @@ export default function DevContainerPanel() {
                           }}
                         >
                           {formatGb(c.disk_used_mb)} / {formatGb(c.disk_quota_mb)}
-                          {isDiskFull ? "（已满·禁冻结）" : isDiskWarn ? "（>90GB 告警）" : ""}
+                          {isDiskFull ? "（已满）" : isDiskWarn ? "（>90% 告警）" : ""}
                         </span>
                       </div>
+                      {c.latest_revision && (
+                        <div
+                          style={{
+                            marginTop: 4,
+                            padding: "6px 10px",
+                            borderRadius: 8,
+                            background: "var(--surface-2)",
+                            border: "1px solid var(--line)",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                            flexWrap: "wrap",
+                            fontSize: 11.5,
+                          }}
+                        >
+                          <span className="mono" style={{ fontWeight: 600 }}>
+                            {c.latest_revision.id}
+                          </span>
+                          <span
+                            className={`pill ${c.latest_revision.check_passed ? "ok" : "warn"}`}
+                            style={{ fontSize: 10.5 }}
+                          >
+                            <span className="dot" />
+                            {c.latest_revision.check_passed ? "① check 通过" : "① 待 check"}
+                          </span>
+                          <span
+                            className={`pill ${c.latest_revision.sim_verified ? "ok" : "warn"}`}
+                            style={{ fontSize: 10.5 }}
+                          >
+                            <span className="dot" />
+                            {c.latest_revision.sim_verified ? "② sim 仿真通过" : "② 待云仿真验收"}
+                          </span>
+                          <span className="mono" style={{ color: "var(--muted)" }}>
+                            code:{c.latest_revision.code_sha256.slice(0, 8)} · model:{c.latest_revision.model_version} · scene:{c.latest_revision.scene_version}
+                          </span>
+                          {c.latest_revision.sim_verified ? (
+                            <Link
+                              className="btn primary"
+                              style={{ height: 24, fontSize: 11, marginLeft: "auto" }}
+                              href={`/m/workspace?route=real&dev_rev=${encodeURIComponent(c.latest_revision.id)}`}
+                            >
+                              前往真机选工位 →
+                            </Link>
+                          ) : c.latest_revision.check_passed && c.latest_revision.sim_session_id ? (
+                            <Link
+                              className="btn"
+                              style={{ height: 24, fontSize: 11, marginLeft: "auto" }}
+                              href={`/m/workspace?route=sim&dev_rev=${encodeURIComponent(c.latest_revision.id)}&session=${encodeURIComponent(c.latest_revision.sim_session_id)}`}
+                            >
+                              进入云仿真验收 →
+                            </Link>
+                          ) : null}
+                        </div>
+                      )}
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

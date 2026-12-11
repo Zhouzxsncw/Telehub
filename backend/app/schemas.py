@@ -30,6 +30,7 @@ class LeaseRequest(BaseModel):
     tier: SimTierLiteral = "light"
     policy_artifact_id: Optional[int] = None
     scene_artifact_id: Optional[int] = None
+    dev_revision_id: Optional[str] = None
 
 
 class LeaseInfo(BaseModel):
@@ -59,6 +60,7 @@ class SimSessionInfo(BaseModel):
     status: str
     policy_artifact_id: Optional[int] = None
     scene_artifact_id: Optional[int] = None
+    dev_revision_id: Optional[str] = None
     created_at: float
 
 
@@ -82,6 +84,7 @@ class SimSessionCreateRequest(BaseModel):
     tier: SimTierLiteral = "light"
     policy_artifact_id: Optional[int] = None
     scene_artifact_id: Optional[int] = None
+    dev_revision_id: Optional[str] = None
     edge_b_host: Optional[str] = None
 
 

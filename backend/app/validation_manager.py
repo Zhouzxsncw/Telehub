@@ -143,7 +143,7 @@ class ValidationManager:
             username=username,
             robot_model=policy.robot_model,
             sha256=policy.sha256,
-            image_id=policy.image_id,
+            image_id=policy.frozen_image_id or policy.image_id,
             policy_mode=policy.policy_mode.value,
             entrypoint=policy.entrypoint,
             code_url=code_url,
@@ -165,14 +165,18 @@ class ValidationManager:
     def _persist_validation_result(self, job: ValidationJob, passed: bool, report: dict[str, Any]) -> None:
         with SessionLocal() as db:
             if passed:
-                # 完整 5 项指纹通行证：仅同 (user_id, robot_model, sha256, image_id, policy_mode, entrypoint) 标记 verified
+                # 完整指纹通行证：同时兼容上传基础镜像与容器冻结镜像
                 db.execute(
                     update(PolicyArtifact)
                     .where(
                         PolicyArtifact.user_id == job.user_id,
                         PolicyArtifact.robot_model == job.robot_model,
                         PolicyArtifact.sha256 == job.sha256,
-                        PolicyArtifact.image_id == job.image_id,
+                        (PolicyArtifact.frozen_image_id == job.image_id)
+                        | (
+                            PolicyArtifact.frozen_image_id.is_(None)
+                            & (PolicyArtifact.image_id == job.image_id)
+                        ),
                         PolicyArtifact.policy_mode == PolicyMode(job.policy_mode),
                         PolicyArtifact.entrypoint == job.entrypoint,
                     )

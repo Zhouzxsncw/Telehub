@@ -11,11 +11,23 @@ export const leaseApi = {
     tier?: "light" | "heavy";
     policy_artifact_id?: number | null;
     scene_artifact_id?: number | null;
+    dev_revision_id?: string | null;
   }): Promise<LeaseResponse> {
     return apiFetch<LeaseResponse>("/api/lease", {
       method: "POST",
       body: JSON.stringify({ ...req, client_id: req.client_id ?? browserId() }),
     });
+  },
+  getSimSession(sessionId: string): Promise<
+    LeaseResponse & {
+      status: string;
+      robot_model: string;
+      dev_revision_id?: string | null;
+      policy_artifact_id?: number | null;
+      scene_artifact_id?: number | null;
+    }
+  > {
+    return apiFetch(`/api/sim-sessions/${encodeURIComponent(sessionId)}`);
   },
   status(): Promise<LeaseStatusResponse> {
     return apiFetch<LeaseStatusResponse>("/api/lease");

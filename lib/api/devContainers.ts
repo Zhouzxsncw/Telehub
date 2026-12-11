@@ -21,6 +21,36 @@ export type DevContainerQuota = {
   disk_warn_mb: number;
 };
 
+export type DevRuntimeRevision = {
+  id: string;
+  container_id: string;
+  user_id: number;
+  robot_model: string;
+  policy_mode: PolicyMode;
+  entrypoint: string;
+  service_port: number;
+  service_instance_id: string | null;
+  code_sha256: string;
+  model_version: string;
+  env_hash: string;
+  scene_version: string;
+  slots: Record<string, { name?: string; prompt?: string; model_dir?: string }>;
+  check_passed: boolean;
+  check_report: {
+    passed?: boolean;
+    steps_completed?: number;
+    avg_step_ms?: number;
+    p95_step_ms?: number;
+    gpu_mem_mb?: number | null;
+    detail?: string;
+  } | null;
+  sim_verified: boolean;
+  sim_verified_at: number | null;
+  sim_session_id: string | null;
+  created_at: number | null;
+  updated_at: number | null;
+};
+
 export type DevContainerItem = {
   id: string;
   user_id: number;
@@ -38,6 +68,7 @@ export type DevContainerItem = {
   gpu_enabled: boolean;
   status: DevContainerStatus;
   ide_proxy_url: string | null;
+  latest_revision?: DevRuntimeRevision | null;
   last_active_at: number | null;
   stopped_at: number | null;
   created_at: number | null;
@@ -130,7 +161,43 @@ export const devContainersApi = {
     });
   },
 
+  async listRevisions(containerId: string): Promise<DevRuntimeRevision[]> {
+    const data = await apiFetch<{ ok: boolean; items: DevRuntimeRevision[] }>(
+      `/api/dev-containers/${encodeURIComponent(containerId)}/revisions`,
+    );
+    return data.items;
+  },
+
+  async getRevision(revisionId: string): Promise<DevRuntimeRevision> {
+    const data = await apiFetch<{ ok: boolean; revision: DevRuntimeRevision }>(
+      `/api/dev-revisions/${encodeURIComponent(revisionId)}`,
+    );
+    return data.revision;
+  },
+
+  async markRevisionSimVerified(
+    revisionId: string,
+    simSessionId?: string | null,
+  ): Promise<DevRuntimeRevision> {
+    const data = await apiFetch<{ ok: boolean; revision: DevRuntimeRevision }>(
+      `/api/dev-revisions/${encodeURIComponent(revisionId)}/sim-verified`,
+      {
+        method: "POST",
+        body: JSON.stringify({ sim_session_id: simSessionId ?? null }),
+      },
+    );
+    return data.revision;
+  },
+
   ideIframeUrl(containerId: string): string {
     return `${getHttpBase()}/dev-env/${encodeURIComponent(containerId)}/?folder=/workspace`;
+  },
+
+  telehubCliDownloadUrl(): string {
+    return `${getHttpBase()}/api/sdk/telehub-cli`;
+  },
+
+  startHereDownloadUrl(): string {
+    return `${getHttpBase()}/api/sdk/start-here`;
   },
 };
