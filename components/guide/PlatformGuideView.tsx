@@ -337,6 +337,13 @@ export default function PlatformGuideView() {
             {copiedKey === "all" ? "已复制 ✓" : "复制全部"}
           </button>
           <a
+            href={devContainersApi.aiAdapterPromptDownloadUrl()}
+            download="云端开发容器_AI代码适配提示词.md"
+            className="btn primary"
+          >
+            下载 AI 适配提示词 (.md)
+          </a>
+          <a
             href={artifactsApi.sdkDownloadUrl()}
             download="tongrobot_vla_sdk.py"
             className="btn"
@@ -551,7 +558,7 @@ export default function PlatformGuideView() {
         </span>
         <span>
           <b style={{ color: "var(--text)" }}>通用操控：</b>
-          <code className="mono">Shift / RT</code> 死人开关 ·{" "}
+          <code className="mono">LB / Shift</code> 死人开关 ·{" "}
           <code className="mono">WASD / 左摇杆</code> 移动 ·{" "}
           <code className="mono">QE / 右摇杆</code> 转向 ·{" "}
           <code className="mono">方向键 / 十字键</code> 右臂 ·{" "}

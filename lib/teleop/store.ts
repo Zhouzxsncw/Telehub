@@ -614,6 +614,58 @@ export const teleop = {
             teleop.log("warn", "B", `上肢回放被拒绝：${reason}`);
             break;
           }
+          case "dev_slot_ack": {
+            const slot = Number(data?.slot ?? 3);
+            const nextActive = slot === 1 || slot === 2;
+            const prompt = typeof data?.prompt === "string" ? data.prompt : store.vla.prompt;
+            store = {
+              ...store,
+              vla: {
+                ...store.vla,
+                ready: true,
+                active: nextActive,
+                prompt: nextActive ? prompt : store.vla.prompt,
+                lastError: undefined,
+              },
+            };
+            teleop.log(
+              "info",
+              "B",
+              nextActive
+                ? `已切入 VLA 槽位 ${slot}${prompt ? `（${prompt}）` : ""}`
+                : "已切回 SONIC 遥操待命 (slot=3)",
+            );
+            break;
+          }
+          case "dev_action_ack": {
+            const act = String(data?.action ?? "");
+            if (act === "hold" || act === "stow" || act === "sim_reset") {
+              store = {
+                ...store,
+                vla: { ...store.vla, active: false, lastError: undefined },
+              };
+            }
+            if (data?.reset_heading) {
+              activeReader?.resetFacing(0);
+            }
+            const labels: Record<string, string> = {
+              hold: "已原位冻结上肢与双手握持 (TELEOP_HOLD)，可立刻遥操行走",
+              carry: "已平滑抬至左手搬运姿 (CARRY_POSE，手指保持抓紧)",
+              stow: "正在平滑张手并收臂复位回 TELEOP",
+              sim_reset: "三方联动归位完成（挂绳 + 朝向归零 + 张手）",
+            };
+            teleop.log("info", "B", labels[act] ?? `3pkg 动作确认：${act}`);
+            break;
+          }
+          case "dev_slot_rejected": {
+            const reason = String(data?.reason ?? "rejected");
+            store = {
+              ...store,
+              vla: { ...store.vla, lastError: `槽位切换被拒绝：${reason}` },
+            };
+            teleop.log("warn", "B", `开发容器槽位切换被拒绝：${reason}`);
+            break;
+          }
           case "control_switched": {
             const activeTarget = String(data?.active ?? "teleop");
             const nextActive = activeTarget === "vla";
@@ -779,7 +831,7 @@ export const teleop = {
             estop: { state: "normal" },
             session: { ...store.session, state: "ready", since: Date.now() },
           };
-          teleop.log("info", "A", "急停已复位，请重新按住 RT / Shift 使能");
+          teleop.log("info", "A", "急停已复位，请重新按住 LB / Shift 使能");
         } else {
           store = {
             ...store,

@@ -96,6 +96,10 @@ DEX3_HAND_7_JOINTS: tuple[str, ...] = (
     "index_1",
 )
 
+# Unitree DDS Dex3 顺序 [0..6] -> Isaac-GR00T unitree_g1_sonic state.{left,right}_hand 顺序
+# 严格对齐 3pkg run_vla_inference.py:244-251 + G1 RobotModel（[3, 4, 5, 6, 0, 1, 2]，且左手做 [5,6]=[3,4] 硬件耦合）
+DEX3_DDS_TO_GROOT_STATE_IDX: np.ndarray = np.array([3, 4, 5, 6, 0, 1, 2], dtype=np.int64)
+
 
 # ==================== G1 / SONIC 精确运动学与 PD 参考常量 ====================
 # 与 GR00T-WholeBodyControl / gear_sonic_deploy/policy_parameters.hpp 严格一致
@@ -264,8 +268,14 @@ class VLAObservation:
     def to_groot_observation(self, prompt: str) -> dict[str, Any]:
         """转换为 Isaac-GR00T `unitree_g1_sonic` 标准嵌套观测字典（shape 前置 B=1, T=1）。"""
         q = np.asarray(self.q_full, dtype=np.float32).reshape(G1_NUM_MOTORS)
-        lh = np.asarray(self.left_hand_q, dtype=np.float32).reshape(DEX3_NUM_JOINTS)
-        rh = np.asarray(self.right_hand_q, dtype=np.float32).reshape(DEX3_NUM_JOINTS)
+        lh_raw = np.asarray(self.left_hand_q, dtype=np.float32).reshape(DEX3_NUM_JOINTS).copy()
+        # 严格对齐 3pkg run_vla_inference.py:244-245：左手硬件耦合（index 复制 middle）
+        lh_raw[5] = lh_raw[3]
+        lh_raw[6] = lh_raw[4]
+        lh = lh_raw[DEX3_DDS_TO_GROOT_STATE_IDX]
+        rh = np.asarray(self.right_hand_q, dtype=np.float32).reshape(DEX3_NUM_JOINTS)[
+            DEX3_DDS_TO_GROOT_STATE_IDX
+        ]
         pg = self.get_projected_gravity()
         img = np.asarray(self.camera_4_rgb, dtype=np.uint8)
         return {

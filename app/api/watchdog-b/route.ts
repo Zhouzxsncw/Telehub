@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const host = process.env.WATCHDOG_B_HOST?.trim() || "10.151.46.187";
+  const host = process.env.WATCHDOG_B_HOST?.trim() || "10.151.43.97";
   const port = process.env.WATCHDOG_B_PORT?.trim() || "5561";
   const checkedAt = Date.now();
   try {

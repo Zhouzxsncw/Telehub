@@ -665,8 +665,8 @@ button {
 }
 
 .teleop-main > .panel {
-  flex: 0 0 180px;
-  min-height: 140px;
+  flex: 0 0 auto;
+  min-height: 0;
 }
 
 .cam-grid {
@@ -3067,7 +3067,8 @@ button {
 .media-stage {
   position: relative;
   width: 100%;
-  min-height: 380px;
+  aspect-ratio: 16 / 9;
+  min-height: 500px;
   flex: 1;
   background: #131c18;
   border: 1px solid var(--line);
@@ -3094,11 +3095,11 @@ button {
   z-index: 4;
 }
 
-/* Teleop camera feeds must never be cropped; letterbox instead of cover. */
+/* Fill 16:9 viewport cleanly without side black bars */
 .media-video {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   background: #0b0f0d;
   display: block;
 }

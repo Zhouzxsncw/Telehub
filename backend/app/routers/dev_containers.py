@@ -416,6 +416,142 @@ async def mark_dev_revision_sim_verified(
     return {"ok": True, "revision": rev}
 
 
+# ==================== 20 GB+ 分片断点续传直写 /workspace（绕过 code-server WebSocket 内存瓶颈） ====================
+
+
+def _build_upload_upstream_url(target: DevProxyTarget, endpoint: str, query: str = "", port: int = 6001) -> str:
+    clean_ep = endpoint.lstrip("/")
+    subpath = f"proxy/{int(port)}/{clean_ep}"
+    return _build_upstream_url(target, subpath, query, is_ws=False)
+
+
+class DevUploadExtractRequest(BaseModel):
+    path: str
+    dest: str = "."
+    remove_after: bool = False
+
+
+@router.get("/api/dev-containers/{container_id}/upload/health")
+async def dev_upload_health(
+    container_id: str,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
+    try:
+        target = dev_container_manager.resolve_proxy_target(container_id, user)
+    except ResourceError as exc:
+        _raise_err(exc)
+
+    url = _build_upload_upstream_url(target, "health")
+    headers = {"X-TeleHub-Dev-Token": target.access_token} if target.access_token else {}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=5.0, read=5.0, write=5.0, pool=5.0), trust_env=False) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict) and data.get("ok"):
+                    return {"ok": True, "ready": True, **data}
+            return {
+                "ok": True,
+                "ready": False,
+                "status_code": resp.status_code,
+                "detail": "容器内尚未启动分片上传服务（请在 IDE 终端执行 `telehub upload-server --daemon`）",
+            }
+    except Exception as exc:
+        return {
+            "ok": True,
+            "ready": False,
+            "detail": f"无法探测容器分片上传服务：{exc}",
+        }
+
+
+@router.get("/api/dev-containers/{container_id}/upload/stat")
+async def dev_upload_stat(
+    container_id: str,
+    request: Request,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
+    try:
+        target = dev_container_manager.resolve_proxy_target(container_id, user)
+    except ResourceError as exc:
+        _raise_err(exc)
+
+    url = _build_upload_upstream_url(target, "stat", request.url.query)
+    headers = {"X-TeleHub-Dev-Token": target.access_token} if target.access_token else {}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=15.0, write=10.0, pool=10.0), trust_env=False) as client:
+            resp = await client.get(url, headers=headers)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail={"code": "UPLOAD_UNREACHABLE", "message": f"连接容器上传服务失败：{exc}"})
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail={"code": "UPLOAD_STAT_FAILED", "message": resp.text[:300]})
+    return resp.json()
+
+
+@router.put("/api/dev-containers/{container_id}/upload/chunk")
+async def dev_upload_chunk(
+    container_id: str,
+    request: Request,
+    user: AuthUser = Depends(require_non_viewer),
+) -> Response:
+    try:
+        target = dev_container_manager.resolve_proxy_target(container_id, user)
+    except ResourceError as exc:
+        _raise_err(exc)
+
+    # 每片由浏览器固定切为 <= 16 MiB；读成定长 bytes + 显式 Content-Length，避免触发 B 端 dev_gateway 拒绝 Transfer-Encoding: chunked (501)
+    raw_chunk = await request.body()
+    url = _build_upload_upstream_url(target, "upload-chunk", request.url.query)
+    fwd_headers: dict[str, str] = {
+        "Content-Length": str(len(raw_chunk)),
+        "Content-Type": request.headers.get("content-type") or "application/octet-stream",
+    }
+    if target.access_token:
+        fwd_headers["X-TeleHub-Dev-Token"] = target.access_token
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=10.0, read=180.0, write=180.0, pool=10.0),
+            trust_env=False,
+        ) as client:
+            resp = await client.put(url, headers=fwd_headers, content=raw_chunk)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail={"code": "UPLOAD_CHUNK_FAILED", "message": f"分片转发失败：{exc}"})
+
+    return Response(
+        content=resp.content,
+        status_code=resp.status_code,
+        media_type=resp.headers.get("content-type", "application/json"),
+    )
+
+
+@router.post("/api/dev-containers/{container_id}/upload/extract")
+async def dev_upload_extract(
+    container_id: str,
+    req: DevUploadExtractRequest,
+    user: AuthUser = Depends(require_non_viewer),
+) -> dict:
+    try:
+        target = dev_container_manager.resolve_proxy_target(container_id, user)
+    except ResourceError as exc:
+        _raise_err(exc)
+
+    url = _build_upload_upstream_url(target, "extract")
+    headers = {"Content-Type": "application/json"}
+    if target.access_token:
+        headers["X-TeleHub-Dev-Token"] = target.access_token
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=10.0, read=1800.0, write=30.0, pool=10.0),
+            trust_env=False,
+        ) as client:
+            resp = await client.post(url, headers=headers, json=req.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail={"code": "EXTRACT_FAILED", "message": f"调用容器解压失败：{exc}"})
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail={"code": "EXTRACT_FAILED", "message": resp.text[:400]})
+    return resp.json()
+
+
 # ==================== 全流式鉴权反代：/dev-env/{container_id}/* ====================
 
 
@@ -524,7 +660,9 @@ async def _proxy_ws_impl(websocket: WebSocket, container_id: str, subpath: str) 
     try:
         async with websockets.connect(
             upstream_url,
-            max_size=16 * 1024 * 1024,
+            max_size=None,
+            ping_interval=30,
+            ping_timeout=120,
             proxy=None,
             additional_headers=extra_headers,
         ) as up_ws:

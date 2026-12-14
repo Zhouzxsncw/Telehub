@@ -59,7 +59,7 @@ export default function MotionPanel({ readOnly = false }: { readOnly?: boolean }
         上肢数采回放 (motion)
         <span className="sp">
           <span className="mono" style={{ fontSize: 9.5, color: "#a9b4ad" }}>
-            快捷键 RT+A · B 软停 · 0.5s 插值
+            快捷键 LB+A · B 软停 · 0.5s 插值
           </span>
         </span>
       </div>

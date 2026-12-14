@@ -98,13 +98,71 @@ export function startCmdLoop(transport: Transport, reader: IntentReader): () => 
 
     for (const ev of rawIntent.events) {
       if (ev === "estop") {
+        if (rawIntent.source === "gamepad" && snapshot.pad) {
+          const pressed = snapshot.pad.buttons
+            .map((b, i) => (b.pressed ? `B${i}` : null))
+            .filter(Boolean)
+            .join("+");
+          teleop.log(
+            "warn",
+            "browser",
+            `手柄触发急停：pressed=[${pressed || "none"}] mapping=${snapshot.pad.mapping}（B8=Select急停，B9=Start归位）`,
+          );
+        }
         void triggerEstop(rawIntent.source === "gamepad" ? "gamepad" : "keyboard");
       } else if (ev === "softPause") {
         if (s.motion.active) {
           transport.sendMotion("cancel", s.motion.clipId ?? "kit_wave_gentle", { blend_sec: 0.5 });
         }
-        sendZeroBurst(1);
-        teleop.log("info", "browser", "触发软暂停（B / Backspace → 回 IDLE 稳站）");
+        if (s.vla.attached && transport.sendDevAction) {
+          transport.sendDevAction("hold");
+          teleop.log("info", "browser", "触发原位冻结持物 / 软停步（B / Backspace → HOLD）");
+        } else {
+          teleop.requireReArm(true);
+          sendZeroBurst(1);
+          if ("softPause" in transport && typeof transport.softPause === "function") {
+            transport.softPause();
+          }
+          teleop.log("info", "browser", "触发软暂停（B / Backspace → 回 IDLE 稳站）");
+        }
+      } else if (ev === "vlaPick") {
+        if (s.vla.attached && transport.sendDevSlot) {
+          if (transport.backend === "sim" && s.harness.enabled !== false) {
+            teleop.log("warn", "browser", "请先放开保护绳再按 LB + ← 触发 VLA 抓取");
+          } else if (s.policyLive) {
+            transport.sendDevSlot(1);
+            teleop.log("info", "browser", "一键触发 Model 1 抓取 VLA（LB + ← / Alt+1）");
+          }
+        }
+      } else if (ev === "vlaPlace") {
+        if (s.vla.attached && transport.sendDevSlot) {
+          if (transport.backend === "sim" && s.harness.enabled !== false) {
+            teleop.log("warn", "browser", "请先放开保护绳再按 LB + → 触发 VLA 放置");
+          } else if (s.policyLive) {
+            transport.sendDevSlot(2);
+            teleop.log("info", "browser", "一键触发 Model 2 放置 VLA（LB + → / Alt+2）");
+          }
+        }
+      } else if (ev === "devCarry") {
+        if (s.vla.attached && transport.sendDevAction && s.policyLive) {
+          transport.sendDevAction("carry");
+          teleop.log("info", "browser", "请求抬至搬运姿 CARRY_POSE（LB + A / Shift+Space，保持握持）");
+        }
+      } else if (ev === "devStow") {
+        if (s.vla.attached && transport.sendDevAction && s.policyLive) {
+          transport.sendDevAction("stow");
+          teleop.log("info", "browser", "双肩复位：平滑张手 + 收臂回 TELEOP（LB + RB + A）");
+        }
+      } else if (ev === "simReset") {
+        if (transport.backend === "sim") {
+          reader.resetFacing(0);
+          if (s.vla.attached && transport.sendDevAction) {
+            transport.sendDevAction("sim_reset");
+          } else {
+            transport.resetSim?.();
+          }
+          teleop.log("info", "browser", "触发三方联动归位（LB + RB + Start → 挂绳复位）");
+        }
       } else if (ev === "rampConfirm") {
         if (s.waitConfirm && transport.rampConfirm) {
           transport.rampConfirm();
@@ -114,6 +172,10 @@ export function startCmdLoop(transport: Transport, reader: IntentReader): () => 
         teleop.log("info", "browser", "触发正常结束（stop，平滑站稳退出）");
         transport.gracefulStop?.();
       } else if (ev === "motionWave") {
+        if (s.vla.attached && transport.sendDevAction) {
+          // dev_live 模式下 LB+A 已由 devCarry 处理（HOLD 态搬运姿），不误发 Route 1 CSV 挥手
+          continue;
+        }
         if (!s.policyLive) {
           teleop.log("warn", "browser", "策略尚未就绪（policy_live），暂不可触发挥手");
         } else if (s.motion.active) {
@@ -122,7 +184,7 @@ export function startCmdLoop(transport: Transport, reader: IntentReader): () => 
           const vel = s.state?.loco.appliedVel ?? [0, 0, 0];
           const moving = Math.hypot(vel[0], vel[1], vel[2]) > 0.05 || rawIntent.speed > 0.05;
           if (moving) {
-            teleop.log("warn", "browser", "请先停稳站立后再按 RT + A 触发上肢挥手");
+            teleop.log("warn", "browser", "请先停稳站立后再按 LB + A 触发上肢挥手");
           } else {
             const clipId =
               transport.backend === "wasm"

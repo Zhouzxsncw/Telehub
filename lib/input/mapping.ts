@@ -65,23 +65,24 @@ export const LOCOMOTION_MODE_NAMES: Record<number, string> = {
   26: "SCARE_WALK",
 };
 
-/** 标准 Xbox 手柄按键索引（RT 死人开关方案） */
+/** 标准 Xbox 手柄按键索引（完全对齐 3pkg XBOX_VLA_MANUAL.md：LB 死人开关方案） */
 export const PAD = {
-  a: 0, // RT+A: 原地站稳触发挥手 (kit_wave_gentle)
-  b: 1, // B: 软暂停 / 中断挥手 / 深蹲回站 (无需 RT)
-  x: 2, // RT+X: 组内切换上一个模式 / 拳击滑步
-  y: 3, // RT+Y: 组内切换下一个模式 / 随机组合拳
-  lb: 4, // RT+LB: 加速 / 深蹲抬高 / 右勾拳
-  rb: 5, // RT+RB: 微步精细档 (<=0.30m/s) / 右直拳
-  lt: 6, // RT+LT: 减速 / 深蹲蹲低 / 左勾拳 (value > 0.5)
-  deadman: 7, // RT: 死人开关 (value > 0.5，松开立即回 IDLE)
-  estop: 8, // Select/View (⧉): 硬急停锁存 (无需 RT)
-  start: 9, // Start/Menu (≡): 真机 wait_confirm 确认进入 RL (无需 RT)
-  r3: 11, // RT+R3: 朝向角归零 (resetFacing)
-  dpadUp: 12, // RT+↑: 组0(站/走/跑)；不按RT: 右肘上抬
-  dpadDown: 13, // RT+↓: 组1(深蹲/跪爬)；不按RT: 右肘下放
-  dpadLeft: 14, // RT+←: 组2(拳击,full)；不按RT: 右肘左移
-  dpadRight: 15, // RT+→: 组3(风格走,full)；不按RT: 右肘右移
+  a: 0, // LB+A: HOLD 态抬至搬运姿 / 空手 TELEOP 触发挥手；LB+RB+A: 张手收臂复位
+  b: 1, // B: 原位冻结 VLA 进入 HOLD 持物态 / 软停步 (无需 LB)
+  x: 2, // LB+X: 组内切下一模式 (SLOW_WALK ↔ WALK) / 拳击滑步
+  y: 3, // LB+Y: 组内切上一模式 / 随机组合拳
+  deadman: 4, // LB: 走路死人开关 / 组合键前缀（与 3pkg 原包完全一致）
+  lb: 4, // LB 别名
+  rb: 5, // LB+RB: 微步精细档 (<=0.30m/s) / 双肩组合键前缀 (LB+RB+A / LB+RB+Start)
+  lt: 6, // LB+LT: 减速 / 深蹲蹲低 / 左勾拳 (value > 0.5)
+  rt: 7, // LB+RT: 加速 / 深蹲抬高 / 右勾拳 (value > 0.5)
+  estop: 8, // Select/View (⧉): 硬件硬急停锁存 (无需 LB)
+  start: 9, // Start/Menu (≡): 启动/确认进入 RL (无需 LB)；LB+RB+Start: 仿真三方联动归位
+  r3: 11, // LB+R3: 朝向角重置归零 (yaw = 0)
+  dpadUp: 12, // LB+↑: 站走组；不按 LB: 右肘上抬
+  dpadDown: 13, // LB+↓: 深蹲组；不按 LB: 右肘下放
+  dpadLeft: 14, // LB+←: 一键触发 VLA 抓取 Model 1（safe 档）/ 拳击组（full 档）
+  dpadRight: 15, // LB+→: 一键触发 VLA 放置 Model 2（safe 档）/ 风格走（full 档）
 } as const;
 
 export const AXES = { vy: 0, vx: 1, wz: 2 } as const;
@@ -102,12 +103,13 @@ export const KEYS = {
   estop: "escape",
   speedOrHeightUp: "=",
   speedOrHeightDown: "-",
-  modePrev: "[",
   modeNext: "]",
+  modePrev: "[",
   group0: "1",
   group1: "2",
   group2: "3",
   group3: "4",
+  vlaMod: "alt",
   armUp: "arrowup",
   armDown: "arrowdown",
   armLeft: "arrowleft",
@@ -121,16 +123,18 @@ export const DEFAULT_DEADZONE = 0.15;
 export const MVP_MAX_SPEED = 0.8;
 
 export const MAPPING: [string, string][] = [
-  ["RT 右扳机 / Shift（按住）", "死人开关（deadman），松开立即回 IDLE 稳站"],
-  ["RT + 左摇杆 / Shift + WASD", "全向移动（前后左右斜向）"],
-  ["RT + 右摇杆 ←→ / Shift + QE", "原地或行进转向（RT + R3 / R 朝向归零）"],
-  ["RT + RB / Shift + Ctrl", "微步精细档（速度上限 ≤ 0.30 m/s）；拳击组为右直拳"],
-  ["RT + LB / LT（或 = / -）", "行走组加速/减速；深蹲组无级抬高/蹲低；拳击组右/左勾拳"],
-  ["RT + A / Shift + Space", "原地站稳触发平稳挥手（kit_wave_gentle）"],
-  ["RT + 十字键 ↑↓←→（或 1~4）", "切换动作组：↑站走 / ↓深蹲跪爬 / ←拳击(full) / →风格走(full)"],
-  ["RT + X / Y（或 [ / ]）", "当前动作组内切换子模式（如 SLOW_WALK ↔ WALK ↔ RUN）"],
-  ["十字键 ↑↓←→ / 方向键（不按 RT）", "本地练手 / 云仿真：右手肘上下与左右微调（arm_teleop）"],
-  ["B 键 / Backspace（无需 RT）", "软暂停：立即停步 / 中断挥手 / 深蹲回站 IDLE"],
-  ["Start 键 / Enter（无需 RT）", "真机 wait_confirm 阶段确认进入 RL（ramp_confirm）"],
-  ["Select (⧉) / Esc（无需 RT）", "物理急停（estop：最高优先级，切阻尼并锁存）"],
+  ["LB 左肩键 / Shift（按住）", "死人开关与组合键前缀（与 3pkg 原包完全一致），松开立即停步"],
+  ["LB + 左摇杆 / Shift + WASD", "全向移动（按机器人当前朝向前/后/左/右/斜向行走）"],
+  ["LB + 右摇杆 ←→ / Shift + QE", "原地或行进连续转向（LB + R3 / Shift + R 朝向归零）"],
+  ["LB + RB / Shift + Ctrl", "微步精细档（速度上限 ≤ 0.30 m/s，适合桌沿对位）"],
+  ["LB + RT / LT（或 Shift + = / -）", "站走组加速/减速；深蹲组无级抬高/蹲低（0.30~0.80 m）"],
+  ["LB + 十字键 ↑ / ↓（或 Shift + 1 / 2）", "切换动作组：↑站立行走组 / ↓原地深蹲组"],
+  ["LB + X / Y（或 Shift + ] / [）", "组内切换子模式（SLOW_WALK ↔ WALK）"],
+  ["LB + 十字键 ← / →（或 Alt + 1 / 2）", "免长按一键触发 VLA 抓取 (Model 1) / VLA 放置 (Model 2)"],
+  ["B 键 / Backspace（无需按 LB）", "VLA 原位冻结持物进入 HOLD（不动臂、不松手、可立刻走路）/ 软停步"],
+  ["LB + A / Shift + Space", "HOLD 持物态：限速平滑抬至搬运姿（不松手）；空手态：原地挥手"],
+  ["LB + RB + A / Shift + Ctrl + Space", "双肩防误触：平滑张手 + 收臂复位回 TELEOP"],
+  ["LB + RB + Start / Shift + Ctrl + Enter", "仿真专属：三方联动归位（复位机器人/巧克力盒/挂绳/朝向/状态机）"],
+  ["Start (≡) / Enter（无需按 LB）", "启动 / 真机 wait_confirm 确认进入 RL"],
+  ["Select (⧉) / Esc（无需按 LB）", "最高优先级物理硬急停（立即停止 VLA 与 SONIC，全机切阻尼锁存）"],
 ];

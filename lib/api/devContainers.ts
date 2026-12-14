@@ -1,4 +1,4 @@
-import { apiFetch, getHttpBase } from "./client";
+import { apiFetch, getAuthToken, getHttpBase } from "./client";
 import type { PolicyArtifact, PolicyMode } from "./artifacts";
 
 export type DevContainerStatus =
@@ -199,5 +199,99 @@ export const devContainersApi = {
 
   startHereDownloadUrl(): string {
     return `${getHttpBase()}/api/sdk/start-here`;
+  },
+
+  aiAdapterPromptDownloadUrl(): string {
+    return `${getHttpBase()}/api/sdk/ai-adapter-prompt`;
+  },
+
+  async uploadHealth(containerId: string): Promise<{
+    ok: boolean;
+    ready: boolean;
+    free_gb?: number;
+    total_gb?: number;
+    detail?: string;
+  }> {
+    return apiFetch(`/api/dev-containers/${encodeURIComponent(containerId)}/upload/health`);
+  },
+
+  async uploadStat(
+    containerId: string,
+    path: string,
+  ): Promise<{
+    ok: boolean;
+    path: string;
+    exists: boolean;
+    complete: boolean;
+    part_size: number;
+    size: number;
+  }> {
+    return apiFetch(
+      `/api/dev-containers/${encodeURIComponent(containerId)}/upload/stat?path=${encodeURIComponent(path)}`,
+    );
+  },
+
+  async uploadChunk(
+    containerId: string,
+    params: {
+      path: string;
+      offset: number;
+      total: number;
+      chunk: Blob;
+      signal?: AbortSignal;
+    },
+  ): Promise<{
+    ok: boolean;
+    path: string;
+    offset: number;
+    written: number;
+    next_offset: number;
+    total: number;
+    completed: boolean;
+  }> {
+    const token = getAuthToken();
+    const qs = new URLSearchParams({
+      path: params.path,
+      offset: String(params.offset),
+      total: String(params.total),
+    });
+    const url = `${getHttpBase()}/api/dev-containers/${encodeURIComponent(containerId)}/upload/chunk?${qs.toString()}`;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/octet-stream",
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const res = await fetch(url, {
+      method: "PUT",
+      headers,
+      body: params.chunk,
+      signal: params.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg =
+        (data?.detail && typeof data.detail === "object" ? data.detail.message : data?.detail) ||
+        data?.error ||
+        `HTTP ${res.status}`;
+      throw new Error(String(msg));
+    }
+    return data;
+  },
+
+  async uploadExtract(
+    containerId: string,
+    req: { path: string; dest?: string; remove_after?: boolean },
+  ): Promise<{
+    ok: boolean;
+    path: string;
+    dest: string;
+    extracted_files: number;
+    elapsed_s: number;
+    removed_archive: boolean;
+  }> {
+    return apiFetch(`/api/dev-containers/${encodeURIComponent(containerId)}/upload/extract`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
   },
 };

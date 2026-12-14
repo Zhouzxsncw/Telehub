@@ -25,6 +25,19 @@ export interface Transport {
   setHarness?(enabled: boolean): void;
   sendArmTeleop?(arm: { elbow_ud: number; elbow_lr: number; reset?: boolean }): void;
   switchControl?(target: "teleop" | "vla", prompt?: string): void;
+  sendDevSlot?(slot: 1 | 2 | 3): void;
+  sendDevAction?(action: "hold" | "carry" | "stow" | "sim_reset"): void;
+  sendSimCamera?(req: {
+    mode: "orbit" | "fixed";
+    name?: string;
+    reset?: boolean;
+    azimuth?: number;
+    elevation?: number;
+    distance?: number;
+    d_azimuth?: number;
+    d_elevation?: number;
+    d_distance?: number;
+  }): void;
   rampConfirm?(): void;
   gracefulStop?(): void;
   requestFsm(target: LocoFsm): Promise<FsmAckMsg["payload"]>;

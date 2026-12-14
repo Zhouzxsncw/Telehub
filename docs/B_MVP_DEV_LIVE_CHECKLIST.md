@@ -1,7 +1,7 @@
 # TeleHub B 端 MVP 精简适配清单（云端开发容器 `dev_live` 直连方案）
 
 > **适用范围**：仅针对 **路线 2（用户在云端开发容器内开发/测试 20 GB+ VLA 双模型并直连仿真/真机）**。  
-> **零影响原则**：**路线 1（`mvp/b-edge:sonic-v1.2` 默认 SONIC 遥操仿真/真机）保持 100% 原样不变**，已有 `dev_list` / `dev_stop` / `dev_destroy` / `:8770` 网关无需推翻重写。
+> **零影响原则**：**路线 1（常驻容器 `b-edge-real`，镜像 `mvp/b-edge:sonic-v1.2-slim-bundle-20261211`，`docker-compose.bundle.yml` 默认 SONIC 遥操仿真/真机）保持 100% 原样不变**，已有 `dev_list` / `dev_stop` / `dev_destroy` / `:8770` 网关无需推翻重写。
 
 ---
 

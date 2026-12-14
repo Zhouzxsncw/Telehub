@@ -214,6 +214,23 @@ async def get_start_here_guide() -> PlainTextResponse:
     )
 
 
+@router.get("/api/sdk/ai-adapter-prompt")
+async def get_ai_adapter_prompt() -> PlainTextResponse:
+    from urllib.parse import quote
+
+    doc_path = Path(__file__).resolve().parents[3] / "docs" / "云端开发容器_AI代码适配提示词.md"
+    if not doc_path.is_file():
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "AI 代码适配提示词未找到"})
+    utf8_name = quote("云端开发容器_AI代码适配提示词.md")
+    return PlainTextResponse(
+        content=doc_path.read_text(encoding="utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="telehub_dev_live_ai_adapter_prompt.md"; filename*=UTF-8\'\'{utf8_name}'
+        },
+    )
+
+
 @router.get("/files/{kind}/{filename}")
 async def download_artifact_file(kind: str, filename: str) -> FileResponse:
     if kind not in ("policies", "scenes") or not _SAFE_FILENAME_RE.match(filename):
@@ -271,7 +288,7 @@ async def upload_policy(
             status_code=400,
             detail={
                 "code": "INVALID_IMAGE",
-                "message": f"不支持的自定义策略基础镜像：{image_id}（请基于 {DEFAULT_BASE_IMAGE_ID} 构建；mvp/b-edge:sonic-v1.2 为路线 1 常驻遥操专用）",
+                "message": f"不支持的自定义策略基础镜像：{image_id}（请基于 {DEFAULT_BASE_IMAGE_ID} 构建；mvp/b-edge:sonic-v1.2-slim-bundle-20261211 为路线 1 常驻容器 b-edge-real 专用）",
             },
         )
     try:

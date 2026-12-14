@@ -69,12 +69,14 @@ BASE_IMAGES = [
         "description": "路线 2 官方唯一开发与构建基座（CPU-only，无真机链路）。内置 MuJoCo 物理仿真与 TongRobot 桥/SDK，不含 torch / onnxruntime / opencv；用户基于此镜像在云端开发容器内自行 pip install 适配自己代码的依赖并冻结发布。",
     },
     {
-        "id": "mvp/b-edge:sonic-v1.2",
-        "label": "B 端完整遥操镜像 (39 GB · GPU · 路线 1 常驻专用)",
+        "id": "mvp/b-edge:sonic-v1.2-slim-bundle-20261211",
+        "label": "B 端完整遥操镜像 (19.1 GB · GPU · 路线 1 常驻容器 b-edge-real)",
         "tier": "heavy",
         "role": "route1_teleop",
         "selectable": False,
-        "size": "39 GB",
+        "size": "19.1 GB",
+        "container_name": "b-edge-real",
+        "compose_file": "docker-compose.bundle.yml",
         "python": "3.11",
         "packages": [
             "SONIC WBC",
@@ -83,7 +85,7 @@ BASE_IMAGES = [
             "Orin Real Link",
             "TensorRT",
         ],
-        "description": "路线 1 系统托管常驻镜像：专用于官方 SONIC 仿真与物理真机遥操体验（不含用户 VLA，禁止用户自定义代码直接写入，确保真机遥操链路随时纯净稳定）。",
+        "description": "路线 1 系统托管常驻镜像（容器 b-edge-real，compose 项目 b_edge / 服务 b-edge，host 网络，docker-compose.bundle.yml）：专用于官方 SONIC 仿真与物理真机遥操体验（不含用户 VLA，禁止用户自定义代码直接写入，确保真机遥操链路随时纯净稳定）。",
     },
 ]
 

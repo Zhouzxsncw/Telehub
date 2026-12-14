@@ -116,6 +116,35 @@ export type EdgeSwitchControlMsg = {
   prompt?: string;
 };
 
+/** v2.2: 开发容器直连 (dev_live) 槽位热切换：1=Pick / 2=Place / 3=SONIC 站立 */
+export type EdgeDevSlotMsg = {
+  type: "dev_slot";
+  session_id: string;
+  slot: 1 | 2 | 3;
+};
+
+/** v2.2: 开发容器直连 (dev_live) 3pkg 组合动作：hold(B原位冻结) / carry(LB+A搬运姿) / stow(LB+RB+A张手收臂) / sim_reset(LB+RB+Start联动归位) */
+export type EdgeDevActionMsg = {
+  type: "dev_action";
+  session_id: string;
+  action: "hold" | "carry" | "stow" | "sim_reset";
+};
+
+/** v2.2: 云仿真第三人称相机视角控制（自由轨道旋转/缩放 或 场景固定机位切换；真机忽略） */
+export type EdgeSimCameraMsg = {
+  type: "sim_camera";
+  session_id: string;
+  mode: "orbit" | "fixed";
+  name?: string;
+  reset?: boolean;
+  azimuth?: number;
+  elevation?: number;
+  distance?: number;
+  d_azimuth?: number;
+  d_elevation?: number;
+  d_distance?: number;
+};
+
 export type EdgeClientMsg =
   | EdgeConnectMsg
   | EdgeHeartbeatMsg
@@ -127,6 +156,11 @@ export type EdgeClientMsg =
   | EdgeRampConfirmMsg
   | EdgeResetEstopMsg
   | EdgeSwitchControlMsg
+  | EdgeDevSlotMsg
+  | EdgeDevActionMsg
+  | EdgeSimCameraMsg
+  | { type: "reattach_standing" | "soft_pause"; session_id: string }
+  | { type: "resume_standing"; session_id: string; confirm: true }
   | EdgeStopMsg
   | EdgeEstopMsg
   | EdgeStatusReqMsg;
@@ -171,6 +205,16 @@ export type EdgeRobotStateMsg = {
 };
 
 export type EdgeEventType =
+  | "control_link_lost"
+  | "standing_reattached"
+  | "standing_reattach_rejected"
+  | "disconnect_stand"
+  | "disconnect_stand_rearmed"
+  | "disconnect_stand_input_blocked"
+  | "standing_recovery_pending"
+  | "standing_recovered"
+  | "resume_standing_result"
+  | "soft_pause_result"
   | "connected"
   | "session_started"
   | "policy_live"
@@ -197,6 +241,10 @@ export type EdgeEventType =
   | "bridge_unreachable"
   | "control_switched"
   | "control_switch_rejected"
+  | "dev_slot_ack"
+  | "dev_slot_rejected"
+  | "dev_action_ack"
+  | "dev_scene_notice"
   | "vla_timeout"
   | "vla_exit"
   | "safety_trip"

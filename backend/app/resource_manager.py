@@ -181,6 +181,49 @@ class ResourceManager:
                 robot_model = rev.robot_model
 
             active_statuses = (SessionStatus.STARTING, SessionStatus.LIVE)
+            now = utcnow()
+
+            # 1) 自动清理长期未被浏览器连入的悬空 STARTING 会话（超过 3 分钟）
+            stale_starting_cutoff = now - timedelta(seconds=180)
+            stale_rows = db.execute(
+                select(SimSession).where(
+                    SimSession.edge_b_host == host,
+                    SimSession.status == SessionStatus.STARTING,
+                    SimSession.created_at < stale_starting_cutoff,
+                )
+            ).scalars().all()
+            for stale in stale_rows:
+                stale.status = SessionStatus.STOPPED
+                stale.ended_at = now
+                station_logger.info(
+                    "pool=sim event=stale_starting_expired session_id=%s user_id=%s",
+                    stale.session_id,
+                    stale.user_id,
+                )
+
+            # 2) 同一用户再次通过开发容器 `telehub sim` 启动时，自动回收自己之前的旧 dev_live 会话，避免自锁 1/1
+            if dev_revision_id is not None:
+                prev_own_dev = db.execute(
+                    select(SimSession).where(
+                        SimSession.edge_b_host == host,
+                        SimSession.user_id == user.id,
+                        SimSession.dev_revision_id.is_not(None),
+                        SimSession.status.in_(active_statuses),
+                    )
+                ).scalars().all()
+                for prev in prev_own_dev:
+                    prev.status = SessionStatus.STOPPED
+                    prev.ended_at = now
+                    station_logger.info(
+                        "pool=sim event=superseded_by_relaunch session_id=%s user=%s new_dev_rev=%s",
+                        prev.session_id,
+                        user.username,
+                        dev_revision_id,
+                    )
+
+            if stale_rows or (dev_revision_id is not None):
+                db.flush()
+
             active_count = db.execute(
                 select(func.count(SimSession.session_id)).where(
                     SimSession.edge_b_host == host,
@@ -814,7 +857,7 @@ class ResourceManager:
                     user_id=sim.user_id,
                     username=uname,
                     edge_b_host=sim.edge_b_host,
-                    edge_b_port=settings.edge_b_port,
+                    edge_b_port=settings.edge_b_sim_port,
                     policy_artifact_id=sim.policy_artifact_id,
                     scene_artifact_id=sim.scene_artifact_id,
                     dev_revision_id=sim.dev_revision_id,
@@ -900,7 +943,7 @@ class ResourceManager:
                 "image_id": (
                     (pol.frozen_image_id or pol.image_id)
                     if pol
-                    else "mvp/b-edge:sonic-v1.2"
+                    else "mvp/b-edge:sonic-v1.2-slim-bundle-20261211"
                 ),
                 "policy_mode": pol.policy_mode.value if pol else "vla_with_sonic",
                 "code_bundle": (

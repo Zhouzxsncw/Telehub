@@ -434,7 +434,7 @@ class DevContainerManager:
             raise ResourceError(
                 400,
                 "INVALID_IMAGE",
-                f"不支持的开发容器基础镜像：{base_image_id}（请基于 {DEFAULT_BASE_IMAGE_ID} 构建；mvp/b-edge:sonic-v1.2 为路线 1 常驻遥操专用）",
+                f"不支持的开发容器基础镜像：{base_image_id}（请基于 {DEFAULT_BASE_IMAGE_ID} 构建；mvp/b-edge:sonic-v1.2-slim-bundle-20261211 为路线 1 常驻容器 b-edge-real 专用）",
             )
         if gpu_enabled and not settings.dev_allow_gpu:
             raise ResourceError(

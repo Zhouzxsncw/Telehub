@@ -17,6 +17,7 @@ import {
   type DevContainerQuota,
 } from "@/lib/api/devContainers";
 import LogTerminal from "./LogTerminal";
+import LargeFileUploader from "./LargeFileUploader";
 
 function formatGb(mb: number): string {
   if (mb < 1024) return `${mb} MB`;
@@ -40,8 +41,9 @@ export default function DevContainerPanel() {
   const [cImage, setCImage] = useState("mvp/g1-dev-base:1.0");
   const [cGpu, setCGpu] = useState(true);
 
-  // Active embedded IDE & freeze modal & destroy confirmation modal
+  // Active embedded IDE & freeze modal & large file uploader & destroy confirmation modal
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const [confirmDestroy, setConfirmDestroy] = useState<DevContainerItem | null>(null);
   const [freezeOpen, setFreezeOpen] = useState(false);
   const [fName, setFName] = useState("");
@@ -343,6 +345,14 @@ export default function DevContainerPanel() {
           <span>新建云端开发容器（Dev Container · {formatGb(quota?.disk_quota_mb ?? 204800)} 持久化 /workspace）</span>
           <div className="sp" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <a
+              className="btn primary"
+              style={{ height: 26, fontSize: 11.5 }}
+              href={devContainersApi.aiAdapterPromptDownloadUrl()}
+              download="云端开发容器_AI代码适配提示词.md"
+            >
+              下载 AI 适配提示词 (.md)
+            </a>
+            <a
               className="btn"
               style={{ height: 26, fontSize: 11.5 }}
               href={devContainersApi.startHereDownloadUrl()}
@@ -477,6 +487,14 @@ export default function DevContainerPanel() {
               终端: telehub check → telehub sim → telehub real
             </span>
             <div className="sp" style={{ flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={`btn ${uploadOpen ? "" : "primary"}`}
+                style={{ height: 28, fontSize: 11.5 }}
+                onClick={() => setUploadOpen((v) => !v)}
+              >
+                {uploadOpen ? "收起大文件上传" : "20 GB+ 大文件分片上传"}
+              </button>
               {activeContainer.latest_revision?.sim_verified && (
                 <Link
                   className="btn primary"
@@ -522,6 +540,13 @@ export default function DevContainerPanel() {
               </button>
             </div>
           </div>
+
+          {uploadOpen && (
+            <LargeFileUploader
+              containerId={activeContainer.id}
+              onUploaded={() => void refresh()}
+            />
+          )}
 
           {freezeOpen && (
             <form
@@ -609,6 +634,7 @@ export default function DevContainerPanel() {
               key={activeContainer.id}
               title={`Dev Container IDE ${activeContainer.id}`}
               src={devContainersApi.ideIframeUrl(activeContainer.id)}
+              allow="clipboard-read; clipboard-write"
               style={{ width: "100%", height: "100%", border: 0, display: "block" }}
             />
           </div>

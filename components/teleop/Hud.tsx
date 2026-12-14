@@ -45,7 +45,7 @@ export default function Hud({
         <div className="hud-pills">
           <span className={`hud-pill${deadman ? " live" : ""}`}>
             <span className="dot" />
-            {deadman ? "使能中 (RT/Shift)" : "待使能 (RT/Shift)"}
+            {deadman ? "使能中 (LB/Shift)" : "待使能 (LB/Shift)"}
           </span>
           {!store.policyLive && (
             <span className="hud-pill" style={{ background: "rgba(186, 98, 14, 0.88)" }}>

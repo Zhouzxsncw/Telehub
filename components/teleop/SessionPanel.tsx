@@ -188,7 +188,7 @@ export default function SessionPanel({
                   className="btn danger block"
                   onClick={() => setConfirmEnd(true)}
                 >
-                  正常结束会话 (Start / stop)
+                  正常结束会话 (stop)
                 </button>
               ))}
           </div>

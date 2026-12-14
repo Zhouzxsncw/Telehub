@@ -79,7 +79,7 @@ export default function EstopButton() {
         className="estop"
         type="button"
         onClick={() => void triggerEstop("ui")}
-        title="物理急停 (快捷键 Esc / 手柄 LB+RB)"
+        title="物理急停 (快捷键 Esc / 手柄 Select ⧉)"
       >
         {open ? "已急停" : "急 停"}
       </button>
@@ -94,7 +94,7 @@ export default function EstopButton() {
               </h3>
               <p>
                 指令流已切断，机器人已切换阻尼并锁存（latched）。确认现场安全后长按下方按钮请求服务端复位（或使用新
-                session_id 重新建连）；复位后仍需重新按住 RT / 空格使能。
+                session_id 重新建连）；复位后仍需重新按住 LB / Shift 使能。
               </p>
 
               <div className="estop-hops mono">

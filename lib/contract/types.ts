@@ -215,6 +215,16 @@ export type StateMsg = Envelope<"teleop.state", TeleopStatePayload>;
 
 /** v1.5 B→A 统一事件（经 A 转发） */
 export type EdgeEventName =
+  | "control_link_lost"
+  | "standing_reattached"
+  | "standing_reattach_rejected"
+  | "disconnect_stand"
+  | "disconnect_stand_rearmed"
+  | "disconnect_stand_input_blocked"
+  | "standing_recovery_pending"
+  | "standing_recovered"
+  | "resume_standing_result"
+  | "soft_pause_result"
   | "connected"
   | "session_started"
   | "policy_live"
@@ -241,6 +251,10 @@ export type EdgeEventName =
   | "bridge_unreachable"
   | "control_switched"
   | "control_switch_rejected"
+  | "dev_slot_ack"
+  | "dev_slot_rejected"
+  | "dev_action_ack"
+  | "dev_scene_notice"
   | "vla_timeout"
   | "vla_exit"
   | "safety_trip"

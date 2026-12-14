@@ -3,9 +3,28 @@
 import { MAPPING } from "@/lib/input/mapping";
 import { useInput } from "@/lib/input/useInput";
 
+const PAD_BTN_LABELS: Record<number, string> = {
+  0: "A",
+  1: "B/锁",
+  2: "X",
+  3: "Y",
+  4: "LB",
+  5: "RB",
+  6: "LT",
+  7: "RT",
+  8: "Sel/停",
+  9: "Start",
+  10: "L3",
+  11: "R3",
+  12: "↑",
+  13: "↓",
+  14: "←抓",
+  15: "→放",
+};
+
 export default function GamepadPage() {
   const { snapshot, intent } = useInput();
-  const pad = snapshot.pad ?? { connected: false, id: "", axes: [0, 0, 0, 0], buttons: [] };
+  const pad = snapshot.pad ?? { connected: false, id: "", mapping: "", axes: [0, 0, 0, 0], buttons: [] };
 
   return (
     <div className="page">
@@ -36,7 +55,7 @@ export default function GamepadPage() {
           </b>
           <span>状态</span>
           <b>
-            {intent.deadman ? "deadman (RT/空格) 已按下" : "deadman 未按下"} · 速度档{" "}
+            {intent.deadman ? "deadman (LB/Shift) 已按下" : "deadman 未按下"} · 速度档{" "}
             {intent.speedLevel + 1}
           </b>
           <span>事件</span>
@@ -68,6 +87,7 @@ export default function GamepadPage() {
               {pad.buttons.map((b, i) => (
                 <span key={i} className={b.pressed ? "on" : ""}>
                   B{i}
+                  {PAD_BTN_LABELS[i] ? ` ${PAD_BTN_LABELS[i]}` : ""}
                 </span>
               ))}
               {pad.buttons.length === 0 && (
@@ -81,6 +101,8 @@ export default function GamepadPage() {
               <b className="mono" style={{ fontSize: 10 }}>
                 {pad.id || "—"}
               </b>
+              <span>映射模式</span>
+              <b className="mono">{pad.mapping || "—"}</b>
               <span>轴数 / 按键数</span>
               <b className="mono">
                 {pad.axes.length} / {pad.buttons.length}

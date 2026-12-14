@@ -297,6 +297,12 @@ def _validate_and_serialize_action(policy_mode: str, action: Any) -> dict[str, A
     token = np.asarray(action.motion_token, dtype=np.float32)
     lh = np.asarray(action.left_hand_joints, dtype=np.float32)
     rh = np.asarray(action.right_hand_joints, dtype=np.float32)
+    if token.ndim == 3 and token.shape[0] == 1:
+        token = token[0]
+    if lh.ndim == 3 and lh.shape[0] == 1:
+        lh = lh[0]
+    if rh.ndim == 3 and rh.shape[0] == 1:
+        rh = rh[0]
     if token.ndim == 1:
         if token.shape != (64,) or lh.shape != (7,) or rh.shape != (7,):
             raise ValueError(f"VLAAction 单步维度错误：token={token.shape}, lh={lh.shape}, rh={rh.shape}")
@@ -463,9 +469,34 @@ def _run_serve_loop(args: argparse.Namespace) -> int:
     boot_model_ver, _ = compute_model_version(models_dir, allow_write_manifest=True)
     boot_env_hash = compute_env_hash()
 
+    # 限制 OpenMP/MKL 线程数，防止容器内多线程并发时触发 `libgomp: Thread creation failed`
+    os.environ.setdefault("OMP_NUM_THREADS", "4")
+    os.environ.setdefault("MKL_NUM_THREADS", "4")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
+
     print(f"[telehub-serve] Loading {entrypoint} (mode={policy_mode}, instance={instance_id}) ...", flush=True)
     policy = load_policy_instance(code_dir, entrypoint, config)
     infer_lock = threading.Lock()
+
+    # 启动前预热 2 步（触发 CUDA / FlashAttention JIT 编译），避免首个线上 /step 冷启动超时
+    try:
+        _require_numpy()
+        policy.reset()
+        slot_keys = list(slots.keys()) if slots else ["1"]
+        for wi in range(2):
+            sk = slot_keys[wi % len(slot_keys)]
+            sprompt = str((slots.get(sk) or {}).get("prompt") or "warmup") if slots else "warmup"
+            _t0 = time.perf_counter()
+            _act = _call_step(policy, policy_mode, _build_dummy_obs(wi), sprompt, (0.0, 0.0, 0.0), {"slot": sk})
+            _validate_and_serialize_action(policy_mode, _act)
+            print(
+                f"[telehub-serve] Warmup step {wi + 1}/2 (slot={sk}): {(time.perf_counter() - _t0) * 1000:.1f} ms",
+                flush=True,
+            )
+        policy.reset()
+    except Exception as exc:
+        print(f"[telehub-serve] Warmup skipped/warning: {exc}", flush=True)
+
     started_at = time.time()
 
     def _current_health() -> dict[str, Any]:
@@ -496,11 +527,14 @@ def _run_serve_loop(args: argparse.Namespace) -> int:
 
         def _send_json(self, obj: dict[str, Any], code: int = 200) -> None:
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def log_message(self, format: str, *a: Any) -> None:
             return
@@ -762,9 +796,9 @@ def cmd_sim(args: argparse.Namespace) -> int:
     serve_cmd = [
         sys.executable,
         str(Path(__file__).resolve()),
-        "_serve",
         "--workspace",
         str(workspace),
+        "_serve",
         "--policy-mode",
         policy_mode,
         "--entrypoint",
@@ -922,6 +956,337 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+# ==================== 5. 20 GB+ 分片断点续传接收服务 (telehub upload-server) ====================
+
+
+UPLOAD_PID_FILE_NAME = ".telehub_upload.pid"
+
+
+def _safe_workspace_path(workspace: Path, rel_path: str) -> tuple[str, Path]:
+    clean = (rel_path or "").strip().replace("\\", "/").lstrip("/")
+    if not clean:
+        raise ValueError("目标路径不能为空")
+    parts = [p for p in clean.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        raise ValueError(f"非法路径（禁止路径穿越）：{rel_path}")
+    resolved = (workspace / "/".join(parts)).resolve()
+    ws_resolved = workspace.resolve()
+    if resolved != ws_resolved and ws_resolved not in resolved.parents:
+        raise ValueError(f"目标路径越界：{rel_path}")
+    return "/".join(parts), resolved
+
+
+def _safe_extract_archive(archive_path: Path, dest_dir: Path) -> int:
+    import tarfile
+    import zipfile
+
+    dest_resolved = dest_dir.resolve()
+    dest_resolved.mkdir(parents=True, exist_ok=True)
+    name_low = archive_path.name.lower()
+    count = 0
+
+    if name_low.endswith(".zip"):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for info in zf.infolist():
+                target = (dest_resolved / info.filename).resolve()
+                if target != dest_resolved and dest_resolved not in target.parents:
+                    raise ValueError(f"压缩包包含越界路径：{info.filename}")
+                zf.extract(info, dest_resolved)
+                if not info.is_dir():
+                    count += 1
+        return count
+
+    if name_low.endswith((".tar.gz", ".tgz", ".tar")):
+        mode = "r:gz" if name_low.endswith((".tar.gz", ".tgz")) else "r:"
+        with tarfile.open(archive_path, mode) as tf:
+            for member in tf.getmembers():
+                if member.issym() or member.islnk():
+                    # Allow relative symlinks only if resolved target stays inside dest_resolved
+                    link_target = (dest_resolved / Path(member.name).parent / member.linkname).resolve()
+                    if link_target != dest_resolved and dest_resolved not in link_target.parents:
+                        raise ValueError(f"压缩包包含越界软链：{member.name} -> {member.linkname}")
+                target = (dest_resolved / member.name).resolve()
+                if target != dest_resolved and dest_resolved not in target.parents:
+                    raise ValueError(f"压缩包包含越界路径：{member.name}")
+                tf.extract(member, dest_resolved)
+                if member.isfile():
+                    count += 1
+        return count
+
+    raise ValueError(f"不支持自动解压的文件格式：{archive_path.name}（仅支持 .tar.gz / .tgz / .tar / .zip）")
+
+
+def _run_upload_server_loop(workspace: Path, port: int) -> int:
+    import shutil
+    from urllib.parse import parse_qs, urlsplit
+
+    workspace.mkdir(parents=True, exist_ok=True)
+    file_locks: dict[str, threading.Lock] = {}
+    locks_guard = threading.Lock()
+
+    def _get_lock(key: str) -> threading.Lock:
+        with locks_guard:
+            lk = file_locks.get(key)
+            if lk is None:
+                lk = threading.Lock()
+                file_locks[key] = lk
+            return lk
+
+    class _UploadHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _send_json(self, obj: dict[str, Any], status: int = 200) -> None:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            parsed = urlsplit(self.path)
+            qs = parse_qs(parsed.query)
+            if parsed.path.rstrip("/") == "/health":
+                usage = shutil.disk_usage(workspace)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "workspace": str(workspace),
+                        "port": port,
+                        "free_bytes": int(usage.free),
+                        "free_gb": round(usage.free / (1024**3), 2),
+                        "total_gb": round(usage.total / (1024**3), 2),
+                    }
+                )
+                return
+
+            if parsed.path.rstrip("/") == "/stat":
+                rel_raw = (qs.get("path") or [""])[0]
+                try:
+                    rel, target = _safe_workspace_path(workspace, rel_raw)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                    return
+                part_path = Path(f"{target}.part")
+                if part_path.is_file():
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "path": rel,
+                            "exists": True,
+                            "complete": False,
+                            "part_size": int(part_path.stat().st_size),
+                            "size": int(target.stat().st_size) if target.is_file() else 0,
+                        }
+                    )
+                    return
+                if target.is_file():
+                    sz = int(target.stat().st_size)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "path": rel,
+                            "exists": True,
+                            "complete": True,
+                            "part_size": 0,
+                            "size": sz,
+                        }
+                    )
+                    return
+                self._send_json({"ok": True, "path": rel, "exists": False, "complete": False, "part_size": 0, "size": 0})
+                return
+
+            self._send_json({"ok": False, "error": "not_found"}, 404)
+
+        def do_PUT(self) -> None:
+            parsed = urlsplit(self.path)
+            if parsed.path.rstrip("/") != "/upload-chunk":
+                self._send_json({"ok": False, "error": "not_found"}, 404)
+                return
+            qs = parse_qs(parsed.query)
+            rel_raw = (qs.get("path") or [""])[0]
+            try:
+                rel, target = _safe_workspace_path(workspace, rel_raw)
+                offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                total = max(0, int((qs.get("total") or ["0"])[0]))
+            except (ValueError, TypeError) as exc:
+                self._send_json({"ok": False, "error": f"invalid params: {exc}"}, 400)
+                return
+
+            content_len = int(self.headers.get("Content-Length") or 0)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            part_path = Path(f"{target}.part")
+
+            try:
+                with _get_lock(rel):
+                    if offset == 0:
+                        fh = part_path.open("wb")
+                    else:
+                        if not part_path.is_file():
+                            part_path.touch()
+                        fh = part_path.open("r+b")
+                    written = 0
+                    try:
+                        fh.seek(offset)
+                        remaining = content_len
+                        while remaining > 0:
+                            buf = self.rfile.read(min(1024 * 1024, remaining))
+                            if not buf:
+                                break
+                            fh.write(buf)
+                            written += len(buf)
+                            remaining -= len(buf)
+                        fh.flush()
+                    finally:
+                        fh.close()
+
+                    next_offset = offset + written
+                    completed = bool(total > 0 and next_offset >= total)
+                    if completed:
+                        os.replace(part_path, target)
+
+                self._send_json(
+                    {
+                        "ok": True,
+                        "path": rel,
+                        "offset": offset,
+                        "written": written,
+                        "next_offset": next_offset,
+                        "total": total,
+                        "completed": completed,
+                    }
+                )
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+
+        def do_POST(self) -> None:
+            parsed = urlsplit(self.path)
+            if parsed.path.rstrip("/") != "/extract":
+                self._send_json({"ok": False, "error": "not_found"}, 404)
+                return
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n) if n > 0 else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8") or "{}")
+                rel, archive_path = _safe_workspace_path(workspace, str(body.get("path") or ""))
+                dest_raw = str(body.get("dest") or ".").strip()
+                if dest_raw in ("", ".", "/"):
+                    dest_rel, dest_dir = ".", workspace.resolve()
+                else:
+                    dest_rel, dest_dir = _safe_workspace_path(workspace, dest_raw)
+                remove_after = bool(body.get("remove_after", False))
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"invalid request: {exc}"}, 400)
+                return
+
+            if not archive_path.is_file():
+                self._send_json({"ok": False, "error": f"文件不存在：{rel}"}, 404)
+                return
+
+            try:
+                t0 = time.perf_counter()
+                extracted = _safe_extract_archive(archive_path, dest_dir)
+                elapsed_s = round(time.perf_counter() - t0, 2)
+                if remove_after:
+                    archive_path.unlink(missing_ok=True)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "path": rel,
+                        "dest": dest_rel,
+                        "extracted_files": extracted,
+                        "elapsed_s": elapsed_s,
+                        "removed_archive": remove_after,
+                    }
+                )
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+
+    class _UploadHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _UploadHTTPServer(("0.0.0.0", port), _UploadHandler)
+    (workspace / UPLOAD_PID_FILE_NAME).write_text(str(os.getpid()), encoding="utf-8")
+
+    def _on_sig(_signum: int, _frame: Any) -> None:
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _on_sig)
+    signal.signal(signal.SIGINT, _on_sig)
+
+    print(f"[telehub-upload] Streaming chunk receiver ready on http://0.0.0.0:{port}/health (workspace={workspace})", flush=True)
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
+        (workspace / UPLOAD_PID_FILE_NAME).unlink(missing_ok=True)
+    return 0
+
+
+def cmd_upload_server(args: argparse.Namespace) -> int:
+    workspace = Path(args.workspace).resolve()
+    port = int(args.port or 6001)
+
+    if getattr(args, "stop", False):
+        pid_file = workspace / UPLOAD_PID_FILE_NAME
+        if pid_file.is_file():
+            try:
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+                os.kill(pid, signal.SIGTERM)
+                pid_file.unlink(missing_ok=True)
+                print(f"✓ 已停止分片上传服务 (pid={pid})。")
+                return 0
+            except Exception:
+                pid_file.unlink(missing_ok=True)
+        print("ℹ 当前未运行分片上传服务。")
+        return 0
+
+    if getattr(args, "daemon", False):
+        # 若已在运行则直接返回
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.0) as r:
+                info = json.loads(r.read().decode("utf-8"))
+                if info.get("ok"):
+                    print(f"✓ 分片上传服务已在运行 (:{port}，可用空间 {info.get('free_gb')} GB)。")
+                    return 0
+        except Exception:
+            pass
+        log_path = workspace / ".telehub_upload.log"
+        cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--workspace",
+            str(workspace),
+            "upload-server",
+            "--port",
+            str(port),
+        ]
+        with log_path.open("wb") as log_fh:
+            proc = subprocess.Popen(cmd, stdout=log_fh, stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                print(f"✗ 分片上传服务启动失败：{log_path.read_text(encoding='utf-8', errors='replace')[-500:]}", file=sys.stderr)
+                return 1
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.0) as r:
+                    info = json.loads(r.read().decode("utf-8"))
+                    if info.get("ok"):
+                        print(f"✓ 分片上传服务已后台启动 (pid={proc.pid}, :{port}, 可用空间 {info.get('free_gb')} GB)。")
+                        return 0
+            except Exception:
+                time.sleep(0.2)
+        print("✗ 等待分片上传服务就绪超时。", file=sys.stderr)
+        return 1
+
+    return _run_upload_server_loop(workspace, port)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="telehub", description="TeleHub 开发容器统一自检 / 仿真 / 真机 CLI")
     p.add_argument("--workspace", default=str(DEFAULT_WORKSPACE), help="工作区根目录（默认 /workspace）")
@@ -960,6 +1325,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stop = sub.add_parser("stop", help="停止容器内策略推理服务并释放显存")
     p_stop.set_defaults(func=cmd_stop)
+
+    p_up = sub.add_parser("upload-server", help="启动 20 GB+ 分片断点续传接收服务 (默认端口 6001)")
+    p_up.add_argument("--port", type=int, default=6001)
+    p_up.add_argument("--daemon", action="store_true", help="后台常驻运行")
+    p_up.add_argument("--stop", action="store_true", help="停止后台上传服务")
+    p_up.set_defaults(func=cmd_upload_server)
 
     p_serve = sub.add_parser("_serve", help=argparse.SUPPRESS)
     p_serve.add_argument("--policy-mode", default="vla_with_sonic")

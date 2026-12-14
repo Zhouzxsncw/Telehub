@@ -72,6 +72,7 @@ async def health() -> dict:
         "ok": True,
         "version": "2.2.0",
         "edge_b": f"{settings.edge_b_host}:{settings.edge_b_port}",
+        "edge_b_sim": f"{settings.edge_b_host}:{settings.edge_b_sim_port}",
         "edge_b_dev_gateway": f"{settings.edge_b_host}:{settings.edge_b_dev_gateway_port}",
         "db_dialect": DATABASE_URL.split(":", 1)[0],
     }

@@ -100,9 +100,13 @@ def _build_station_payload(
     else:
         status = "idle"
 
-    active_backend = "real" if lease is not None else None
-    if active_backend is None and isinstance(readiness.active_session, dict):
+    active_backend: Optional[str] = None
+    if isinstance(readiness.active_session, dict):
         active_backend = readiness.active_session.get("backend")
+    if active_backend is None and lease is not None:
+        # 仅当工位租约被他人持有时标记占用；同一用户持有租约且 B 端已无活跃会话时允许重新进入（如急停复位后或从调度台分配后）
+        if current_user is None or lease.user_id != current_user.id:
+            active_backend = "real"
 
     whep_url = station.panorama_url or settings.mediamtx_panoramic_whep_url or None
 

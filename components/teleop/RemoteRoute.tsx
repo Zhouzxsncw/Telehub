@@ -24,7 +24,6 @@ import FsmBar from "./FsmBar";
 import LinkBar from "./LinkBar";
 import LocoPanel from "./LocoPanel";
 import MediaView from "./MediaView";
-import MotionPanel from "./MotionPanel";
 import RealProvisioning from "./RealProvisioning";
 import RealRental from "./RealRental";
 import SessionPanel from "./SessionPanel";
@@ -73,6 +72,7 @@ export default function RemoteRoute({
   const [lease, setLease] = useState<LeaseResponse | null>(null);
   const [simActiveSec, setSimActiveSec] = useState(0);
   const [simVerifiedLocal, setSimVerifiedLocal] = useState(false);
+  const [logTab, setLogTab] = useState<"closed" | "events" | "container">("closed");
 
   const cleanupRef = useRef<(() => void) | null>(null);
   const simVerifiedSentRef = useRef(false);
@@ -253,8 +253,31 @@ export default function RemoteRoute({
 
       let acquired: LeaseResponse;
       if (backend === "sim" && initialSessionId) {
-        // 复用 telehub sim 已创建的云仿真会话（免重复建会话、免选工位）
-        acquired = await leaseApi.getSimSession(initialSessionId);
+        // 优先复用 telehub sim 创建的活跃云仿真会话；若该会话已结束/超时则自动新建一条同 dev_rev 会话
+        try {
+          const existing = await leaseApi.getSimSession(initialSessionId);
+          if (existing.status === "starting" || existing.status === "live") {
+            acquired = existing;
+          } else {
+            acquired = await leaseApi.acquire({
+              backend,
+              station_id: sid,
+              tier: simTier,
+              policy_artifact_id: attachedPolicy?.id ?? null,
+              scene_artifact_id: attachedSceneId,
+              dev_revision_id: devRevision?.id ?? initialDevRevisionId ?? null,
+            });
+          }
+        } catch {
+          acquired = await leaseApi.acquire({
+            backend,
+            station_id: sid,
+            tier: simTier,
+            policy_artifact_id: attachedPolicy?.id ?? null,
+            scene_artifact_id: attachedSceneId,
+            dev_revision_id: devRevision?.id ?? initialDevRevisionId ?? null,
+          });
+        }
       } else {
         acquired = await leaseApi.acquire({
           backend,
@@ -866,24 +889,90 @@ export default function RemoteRoute({
           ) : lease ? (
             <StateView sessionId={lease.session_id} wsVideoUrl={lease.ws_video_url} />
           ) : null}
-          <EventLog />
-          {(store.vla.attached || store.containerLogs.length > 0) && (
-            <div style={{ marginTop: 10 }}>
+          <div
+            className="panel"
+            style={{
+              marginTop: 6,
+              overflow: "hidden",
+            }}
+          >
+            <div
+              className="panel-head"
+              style={{
+                height: 32,
+                padding: "0 10px",
+                gap: 8,
+                fontSize: 11.5,
+              }}
+            >
+              <span style={{ fontWeight: 600, flexShrink: 0 }}>日志</span>
+              <span
+                className="mono"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  color: "var(--muted)",
+                  fontSize: 11,
+                }}
+              >
+                {store.events[0]
+                  ? `[${store.events[0].source}] ${store.events[0].text}`
+                  : "暂无事件"}
+              </span>
+              <div style={{ display: "inline-flex", gap: 4, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className={`btn ${logTab === "events" ? "primary" : "ghost"}`}
+                  style={{ height: 22, padding: "0 8px", fontSize: 10.5 }}
+                  onClick={() => setLogTab((cur) => (cur === "events" ? "closed" : "events"))}
+                >
+                  事件 ({store.events.length})
+                </button>
+                {(store.vla.attached || store.containerLogs.length > 0) && (
+                  <button
+                    type="button"
+                    className={`btn ${logTab === "container" ? "primary" : "ghost"}`}
+                    style={{ height: 22, padding: "0 8px", fontSize: 10.5 }}
+                    onClick={() => setLogTab((cur) => (cur === "container" ? "closed" : "container"))}
+                  >
+                    容器日志 ({store.containerLogs.length})
+                  </button>
+                )}
+                {logTab !== "closed" && (
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    style={{ height: 22, padding: "0 6px", fontSize: 10.5 }}
+                    onClick={() => setLogTab("closed")}
+                  >
+                    收起
+                  </button>
+                )}
+              </div>
+            </div>
+            {logTab === "events" && (
+              <div style={{ maxHeight: 150, overflowY: "auto" }}>
+                <EventLog />
+              </div>
+            )}
+            {logTab === "container" && (
               <LogTerminal
                 title="策略容器实时日志流 (B → A)"
                 status="live"
                 logs={store.containerLogs}
-                maxHeight={220}
+                maxHeight={140}
                 onClear={() => teleop.clearContainerLogs()}
               />
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         <aside className="teleop-aside">
-          <VlaControlPanel readOnly={effectiveReadOnly} />
+          <VlaControlPanel readOnly={effectiveReadOnly} devSlots={devRevision?.slots} />
           <LocoPanel readOnly={effectiveReadOnly} />
-          <MotionPanel readOnly={effectiveReadOnly} />
           <FsmBar readOnly={effectiveReadOnly} />
           <TelemetryPanel />
           <SessionPanel readOnly={effectiveReadOnly} onEnd={() => void endSession()} />

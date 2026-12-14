@@ -74,6 +74,9 @@ export class RemoteTransport implements Transport {
   private hbWorker: Worker | null = null;
   private hbTimer: ReturnType<typeof setInterval> | null = null;
   private lastHbAckAt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private awaitingStandingResume = false;
+  private sessionConfirmed = false;
   private lastCmdVel: [number, number, number] = [0, 0, 0];
   private estopResetWaiters: ((ok: boolean) => void)[] = [];
 
@@ -114,6 +117,10 @@ export class RemoteTransport implements Transport {
 
   private sendFlat(msg: EdgeClientMsg): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (this.awaitingStandingResume &&
+        !["heartbeat", "status", "reattach_standing", "resume_standing", "soft_pause", "estop", "stop"].includes(msg.type)) {
+      return false;
+    }
     this.ws.send(JSON.stringify(msg));
     return true;
   }
@@ -124,217 +131,264 @@ export class RemoteTransport implements Transport {
         reject(new Error("Transport closed"));
         return;
       }
-      const ws = new WebSocket(this.wsUrl);
-      this.ws = ws;
-      let settled = false;
-      const fail = (message: string) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        reject(new Error(message));
+      this.open(false, resolve, reject);
+    });
+  }
+
+  private open(
+    recovering: boolean,
+    resolve?: (ack: HelloAckMsg["payload"]) => void,
+    reject?: (err: Error) => void,
+  ): void {
+    const ws = new WebSocket(this.wsUrl);
+    this.ws = ws;
+    let settled = false;
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (recovering) {
+        ws.close();
+      } else {
+        reject?.(new Error(message));
         this.close();
-      };
-      const timeout = setTimeout(() => fail("等待 B 确认会话超时"), 30000);
+      }
+    };
+    const timeout = setTimeout(() => fail("等待 B 确认会话超时"), 30000);
 
-      ws.onopen = () => {
-        this.lastHbAckAt = Date.now();
-        this.emitLink("ok");
-
-        // 1) 先发送 v1.5 connect 指令（对齐 b_client.js 顺序，再启 5 Hz 心跳）
-        this.sendFlat({
-          type: "connect",
-          session_id: this.sessionId,
-          mode: this.mode,
-          backend: this.backend as EdgeBackend,
-          host: this.backend === "real" ? this.host : undefined,
-          reset_sim: this.backend === "sim" ? this.resetSimOnConnect : undefined,
-          record: this.record,
-          profile: this.profile,
-          upper_body_pose: this.upperBodyPose,
-        });
-
-        // 2) 立即在 Web Worker 中以 5 Hz 发送 heartbeat，绝不等 policy_live
+    ws.onopen = () => {
+      this.lastHbAckAt = Date.now();
+      if (recovering) {
+        this.sendFlat({ type: "reattach_standing", session_id: this.sessionId });
         this.startHeartbeat();
+        return;
+      }
+      this.emitLink("ok");
 
-        // 3) 查询 B 状态（获取 available_clips / supported_modes / profile）
-        this.sendFlat({ type: "status" });
-      };
+      // 1) 先发送 v1.5 connect 指令（对齐 b_client.js 顺序，再启 5 Hz 心跳）
+      this.sendFlat({
+        type: "connect",
+        session_id: this.sessionId,
+        mode: this.mode,
+        backend: this.backend as EdgeBackend,
+        host: this.backend === "real" ? this.host : undefined,
+        reset_sim: this.backend === "sim" ? this.resetSimOnConnect : undefined,
+        record: this.record,
+        profile: this.profile,
+        upper_body_pose: this.upperBodyPose,
+      });
 
-      const confirm = () => {
-        settled = true;
-        clearTimeout(timeout);
-        const ack: HelloAckMsg["payload"] = {
-          sessionId: this.sessionId,
-          backend: this.backend,
-          mode: this.mode,
-          model: "unitree_g1_dex3",
-          availableClips: ["kit_wave_gentle", "kit_wave_high"],
-          policyLive: this.mode === "observe",
-          cameras: [
-            {
-              id: "ego",
-              label: "第一人称",
-              path: this.backend === "real" ? "C→B→A" : "B→A",
-              transport: "ws_jpeg",
-              projection: "rect",
-              width: 640,
-              height: 360,
-              fps: 10,
-            },
-            {
-              id: "panorama",
-              label: "全景",
-              path: "S→A",
-              transport: "webrtc",
-              projection: "rect",
-              width: 1920,
-              height: 1080,
-              fps: 30,
-              alwaysOn: true,
-            },
-          ],
-          loco: {
-            fsmStates: ["damp", "stand", "walk", "sit"],
-            limits: PRACTICE_LIMITS,
+      // 2) 立即在 Web Worker 中以 5 Hz 发送 heartbeat，绝不等 policy_live
+      this.startHeartbeat();
+
+      // 3) 查询 B 状态（获取 available_clips / supported_modes / profile）
+      this.sendFlat({ type: "status" });
+    };
+
+    const confirm = () => {
+      settled = true;
+      this.sessionConfirmed = true;
+      clearTimeout(timeout);
+      const ack: HelloAckMsg["payload"] = {
+        sessionId: this.sessionId,
+        backend: this.backend,
+        mode: this.mode,
+        model: "unitree_g1_dex3",
+        availableClips: ["kit_wave_gentle", "kit_wave_high"],
+        policyLive: this.mode === "observe",
+        cameras: [
+          {
+            id: "ego",
+            label: "第一人称",
+            path: this.backend === "real" ? "C→B→A" : "B→A",
+            transport: "ws_jpeg",
+            projection: "rect",
+            width: 640,
+            height: 360,
+            fps: 10,
           },
-          control: { holder: "operator", you: this.mode !== "observe" },
-          estop: { state: "normal", hardwareHealthy: true },
-          serverVersions: [2, 2],
-        };
+          {
+            id: "panorama",
+            label: "全景",
+            path: "S→A",
+            transport: "webrtc",
+            projection: "rect",
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            alwaysOn: true,
+          },
+        ],
+        loco: {
+          fsmStates: ["damp", "stand", "walk", "sit"],
+          limits: PRACTICE_LIMITS,
+        },
+        control: { holder: "operator", you: this.mode !== "observe" },
+        estop: { state: "normal", hardwareHealthy: true },
+        serverVersions: [2, 2],
+      };
+      this.emit({
+        v: CONTRACT_VERSION,
+        type: "hello_ack",
+        session_id: this.sessionId,
+        seq: 0,
+        ts: Date.now(),
+        payload: ack,
+      });
+      resolve?.(ack);
+    };
+
+    ws.onmessage = (ev) => {
+      let raw: EdgeServerMsg;
+      try {
+        raw = JSON.parse(String(ev.data)) as EdgeServerMsg;
+      } catch {
+        return;
+      }
+
+      // 会话隔离（§6.1）：与当前 session_id 不符的消息直接丢弃
+      if ("session_id" in raw && raw.session_id && raw.session_id !== this.sessionId) {
+        return;
+      }
+
+      if (this.ws !== ws) return;
+      if (raw.type === "event" && raw.session_id === this.sessionId) {
+        if (raw.event === "standing_reattached") {
+          settled = true;
+          clearTimeout(timeout);
+          this.awaitingStandingResume = true;
+          teleop.requireReArm(true);
+        } else if (["disconnect_stand", "standing_recovery_pending", "standing_recovered"].includes(raw.event)) {
+          this.awaitingStandingResume = true;
+          teleop.requireReArm(true);
+        } else if (raw.event === "resume_standing_result" && raw.data?.ok === true) {
+          this.awaitingStandingResume = false;
+          teleop.requireReArm(true);
+        }
+      }
+      if (recovering && !settled && raw.type === "event" &&
+          ["busy", "standing_reattach_rejected"].includes(raw.event)) {
+        fail(raw.event);
+        return;
+      }
+      if (!recovering && !settled && raw.type === "event") {
+        if (raw.session_id === this.sessionId &&
+            ["session_started", "connected", "need_estop_reset", "policy_live"].includes(raw.event)) {
+          confirm();
+        } else if (["busy", "session_exists", "bad_mode", "bad_backend", "need_host", "bad_message",
+            "real_not_enabled", "session_stopped", "client_exit"].includes(raw.event)) {
+          fail(`B 未能启动会话 (${raw.event} · ${raw.data?.detail ?? raw.data?.reason ?? "请检查工位状态"})`);
+          return;
+        }
+      }
+      if (raw.type === "heartbeat_ack") {
+        teleop.set({ edgeRttMs: raw.a_b_rtt_ms });
+        this.lastHbAckAt = Date.now();
+        const rtt = Math.max(0, Math.round((Date.now() / 1000 - raw.a_ts) * 1000));
+        this.emitLink(rtt > 150 ? "degraded" : "ok", rtt);
         this.emit({
           v: CONTRACT_VERSION,
-          type: "hello_ack",
+          type: "heartbeat_ack",
+          session_id: this.sessionId,
+          seq: raw.seq,
+          ts: Date.now(),
+          payload: raw,
+        });
+      } else if (raw.type === "state") {
+        const payload = this.toTeleopState(raw);
+        this.emit({
+          v: CONTRACT_VERSION,
+          type: "teleop.state",
           session_id: this.sessionId,
           seq: 0,
           ts: Date.now(),
-          payload: ack,
+          payload,
         });
-        resolve(ack);
-      };
-
-      ws.onmessage = (ev) => {
-        let raw: EdgeServerMsg;
-        try {
-          raw = JSON.parse(String(ev.data)) as EdgeServerMsg;
-        } catch {
-          return;
+      } else if (raw.type === "event") {
+        if (raw.event === "estop_reset_done") {
+          const waiters = this.estopResetWaiters.splice(0);
+          for (const w of waiters) w(true);
         }
-
-        // 会话隔离（§6.1）：与当前 session_id 不符的消息直接丢弃
-        if ("session_id" in raw && raw.session_id && raw.session_id !== this.sessionId) {
-          return;
-        }
-
-        if (!settled && raw.type === "event") {
-          if (raw.session_id === this.sessionId &&
-              ["session_started", "connected", "need_estop_reset", "policy_live"].includes(raw.event)) {
-            confirm();
-          } else if (["busy", "session_exists", "bad_mode", "bad_backend", "need_host", "bad_message",
-              "real_not_enabled", "session_stopped", "client_exit"].includes(raw.event)) {
-            fail(`B 未能启动会话 (${raw.event} · ${raw.data?.detail ?? raw.data?.reason ?? "请检查工位状态"})`);
-            return;
-          }
-        }
-        if (raw.type === "heartbeat_ack") {
-          teleop.set({ edgeRttMs: raw.a_b_rtt_ms });
-          this.lastHbAckAt = Date.now();
-          const rtt = Math.max(0, Math.round((Date.now() / 1000 - raw.a_ts) * 1000));
-          this.emitLink(rtt > 150 ? "degraded" : "ok", rtt);
+        this.emit({
+          v: CONTRACT_VERSION,
+          type: "event",
+          session_id: this.sessionId,
+          seq: 0,
+          ts: Date.now(),
+          payload: {
+            session_id: raw.session_id,
+            event: raw.event,
+            ts: raw.ts,
+            data: raw.data,
+          },
+        });
+      } else if (raw.type === "status") {
+        teleop.set((prev) => ({
+          motion: Array.isArray(raw.available_clips)
+            ? { ...prev.motion, availableClips: raw.available_clips }
+            : prev.motion,
+          policyLive: raw.session?.live ?? prev.policyLive,
+          phase: raw.session?.phase ?? prev.phase,
+          profile: raw.profile ?? prev.profile,
+          supportedModes: Array.isArray(raw.supported_modes)
+            ? raw.supported_modes
+            : prev.supportedModes,
+          armTeleopSupported: raw.arm_teleop_supported ?? prev.armTeleopSupported,
+          harness:
+            raw.harness_enabled !== undefined
+              ? { ...prev.harness, enabled: raw.harness_enabled }
+              : prev.harness,
+        }));
+      } else if (raw.type === "log") {
+        teleop.pushContainerLog({
+          type: "log",
+          session_id: raw.session_id ?? this.sessionId,
+          job_id: raw.job_id ?? undefined,
+          stream: raw.stream || "stdout",
+          ts: raw.ts || Date.now() / 1000,
+          line: raw.line || "",
+        });
+      } else if (raw.type === "video") {
+        const b64 = raw.jpeg_b64 || raw.data || "";
+        if (b64) {
           this.emit({
             v: CONTRACT_VERSION,
-            type: "heartbeat_ack",
-            session_id: this.sessionId,
-            seq: raw.seq,
-            ts: Date.now(),
-            payload: raw,
-          });
-        } else if (raw.type === "state") {
-          const payload = this.toTeleopState(raw);
-          this.emit({
-            v: CONTRACT_VERSION,
-            type: "teleop.state",
-            session_id: this.sessionId,
-            seq: 0,
-            ts: Date.now(),
-            payload,
-          });
-        } else if (raw.type === "event") {
-          if (raw.event === "estop_reset_done") {
-            const waiters = this.estopResetWaiters.splice(0);
-            for (const w of waiters) w(true);
-          }
-          this.emit({
-            v: CONTRACT_VERSION,
-            type: "event",
+            type: "video",
             session_id: this.sessionId,
             seq: 0,
             ts: Date.now(),
-            payload: {
-              session_id: raw.session_id,
-              event: raw.event,
-              ts: raw.ts,
-              data: raw.data,
-            },
+            payload: { session_id: this.sessionId, ts: raw.ts, jpeg_b64: b64 },
           });
-        } else if (raw.type === "status") {
-          teleop.set((prev) => ({
-            motion: Array.isArray(raw.available_clips)
-              ? { ...prev.motion, availableClips: raw.available_clips }
-              : prev.motion,
-            policyLive: raw.session?.live ?? prev.policyLive,
-            phase: raw.session?.phase ?? prev.phase,
-            profile: raw.profile ?? prev.profile,
-            supportedModes: Array.isArray(raw.supported_modes)
-              ? raw.supported_modes
-              : prev.supportedModes,
-            armTeleopSupported: raw.arm_teleop_supported ?? prev.armTeleopSupported,
-            harness:
-              raw.harness_enabled !== undefined
-                ? { ...prev.harness, enabled: raw.harness_enabled }
-                : prev.harness,
-          }));
-        } else if (raw.type === "log") {
-          teleop.pushContainerLog({
-            type: "log",
-            session_id: raw.session_id ?? this.sessionId,
-            job_id: raw.job_id ?? undefined,
-            stream: raw.stream || "stdout",
-            ts: raw.ts || Date.now() / 1000,
-            line: raw.line || "",
-          });
-        } else if (raw.type === "video") {
-          const b64 = raw.jpeg_b64 || raw.data || "";
-          if (b64) {
-            this.emit({
-              v: CONTRACT_VERSION,
-              type: "video",
-              session_id: this.sessionId,
-              seq: 0,
-              ts: Date.now(),
-              payload: { session_id: this.sessionId, ts: raw.ts, jpeg_b64: b64 },
-            });
-          }
         }
-      };
+      }
+    };
 
-      ws.onclose = (ev) => {
-        this.stopHeartbeat();
-        if (!settled) fail(`控制通道在 B 确认前断开 (${ev.code})`);
-        if (this.closed) return;
-        teleop.requireReArm(true);
-        teleop.set({ edgeRttMs: undefined });
-        this.emitLink("down", null);
-        teleop.log(
-          "warn",
-          "browser",
-          `控制通道已断开 (code=${ev.code}${ev.reason ? `, ${ev.reason}` : ""})`,
-        );
-      };
+    ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
+      this.stopHeartbeat();
+      clearTimeout(timeout);
+      if (!settled && !recovering) fail(`控制通道在 B 确认前断开 (${ev.code})`);
+      if (this.closed) return;
+      teleop.requireReArm(true);
+      teleop.set({ edgeRttMs: undefined });
+      this.emitLink("down", null);
+      teleop.log(
+        "warn",
+        "browser",
+        `控制通道已断开 (code=${ev.code}${ev.reason ? `, ${ev.reason}` : ""})`,
+      );
+      if (this.backend === "real") {
+        this.awaitingStandingResume = true;
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          if (!this.closed && this.ws === ws) this.open(true);
+        }, 1000);
+      }
+    };
 
-      ws.onerror = () => {
-        fail("无法连接平台 A 的控制通道");
-      };
-    });
+    ws.onerror = () => {
+      fail("无法连接平台 A 的控制通道");
+    };
   }
 
   private toTeleopState(raw: EdgeRobotStateMsg): TeleopStatePayload {
@@ -385,6 +439,11 @@ export class RemoteTransport implements Transport {
         teleop.set({ edgeRttMs: undefined });
         this.emitLink("down", null);
       }
+      if (this.backend === "real" && this.sessionConfirmed &&
+          Date.now() - this.lastHbAckAt > 3000) {
+        this.ws?.close();
+        return;
+      }
       this.sendFlat({
         type: "heartbeat",
         session_id: this.sessionId,
@@ -430,6 +489,12 @@ export class RemoteTransport implements Transport {
   }
 
   sendCmd(c: CmdMsg["payload"]): number {
+    if (this.awaitingStandingResume) {
+      if (!c.deadman && !teleop.isReArmRequired()) {
+        this.sendFlat({ type: "resume_standing", session_id: this.sessionId, confirm: true });
+      }
+      return 0;
+    }
     this.seqOut += 1;
     this.lastCmdVel = [c.loco.vx, c.loco.vy, c.loco.wz];
     const ok = this.sendFlat({
@@ -490,6 +555,44 @@ export class RemoteTransport implements Transport {
       target,
       prompt: target === "vla" ? prompt : undefined,
     });
+  }
+
+  sendDevSlot(slot: 1 | 2 | 3): void {
+    this.sendFlat({
+      type: "dev_slot",
+      session_id: this.sessionId,
+      slot,
+    });
+  }
+
+  sendDevAction(action: "hold" | "carry" | "stow" | "sim_reset"): void {
+    this.sendFlat({
+      type: "dev_action",
+      session_id: this.sessionId,
+      action,
+    });
+  }
+
+  sendSimCamera(req: {
+    mode: "orbit" | "fixed";
+    name?: string;
+    reset?: boolean;
+    azimuth?: number;
+    elevation?: number;
+    distance?: number;
+    d_azimuth?: number;
+    d_elevation?: number;
+    d_distance?: number;
+  }): void {
+    this.sendFlat({
+      type: "sim_camera",
+      session_id: this.sessionId,
+      ...req,
+    });
+  }
+
+  softPause(): void {
+    this.sendFlat({ type: "soft_pause", session_id: this.sessionId });
   }
 
   gracefulStop(): void {
@@ -566,6 +669,8 @@ export class RemoteTransport implements Transport {
 
   close(): void {
     this.closed = true;
+    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     this.stopHeartbeat();
     if (this.ws) {
       this.ws.close();

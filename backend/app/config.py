@@ -12,6 +12,7 @@ class Settings(BaseSettings):
 
     edge_b_host: str = "127.0.0.1"
     edge_b_port: int = 8765
+    edge_b_sim_port: int = 8768
     edge_b_dev_gateway_port: int = 8770
     b_supervisor_port: int = 5561
     b_supervisor_token: str = ""

@@ -18,7 +18,12 @@ export type IntentEvent =
   | "softPause"
   | "rampConfirm"
   | "stop"
-  | "estop";
+  | "estop"
+  | "vlaPick"
+  | "vlaPlace"
+  | "devCarry"
+  | "devStow"
+  | "simReset";
 
 export type TeleopIntent = {
   deadman: boolean;
@@ -167,7 +172,8 @@ export function createIntentReader(opts: {
 
       const padActive =
         hasPad &&
-        (trigger(PAD.deadman) ||
+        (button(PAD.deadman) ||
+          trigger(PAD.rt) ||
           trigger(PAD.lt) ||
           padAxes.some((v) => Math.abs(v) > deadzone) ||
           pad.buttons.some((b) => b.pressed));
@@ -180,10 +186,10 @@ export function createIntentReader(opts: {
             ? "gamepad"
             : "none";
 
-      // 死人开关：RT 右扳机（buttons[7] > 0.5）或键盘 Shift
+      // 死人开关（完全对齐 3pkg 原包）：LB 左肩键（buttons[4]）或键盘 Shift
       const deadman =
         !snapshot.focusLost &&
-        (hasPad ? trigger(PAD.deadman) || keys.has(KEYS.deadman) : keys.has(KEYS.deadman));
+        (hasPad ? button(PAD.deadman) || keys.has(KEYS.deadman) : keys.has(KEYS.deadman));
 
       const readAxis = (axisIndex: number, posKey: string, negKey: string, invert = true) => {
         const keyVal = (keys.has(posKey) ? 1 : 0) - (keys.has(negKey) ? 1 : 0);
@@ -194,27 +200,46 @@ export function createIntentReader(opts: {
         return curve(keyVal, deadzone, expo);
       };
 
-      // 全局事件（无需按住 RT）
+      // 全局事件（无需按住 LB）
       const estopPressed = (hasPad && button(PAD.estop)) || keys.has(KEYS.estop);
       const softPausePressed = (hasPad && button(PAD.b)) || keys.has(KEYS.softPause);
-      const rampConfirmPressed = (hasPad && button(PAD.start)) || keys.has(KEYS.rampConfirm);
+      const rawStartPressed = (hasPad && button(PAD.start)) || keys.has(KEYS.rampConfirm);
 
-      // 需按住 RT 的组合按键
+      // 需按住 LB (或 Shift) 的组合按键（对齐 3pkg XBOX_VLA_MANUAL.md）
       const dUp = deadman && ((hasPad && button(PAD.dpadUp)) || keys.has(KEYS.group0));
       const dDown = deadman && ((hasPad && button(PAD.dpadDown)) || keys.has(KEYS.group1));
       const dLeft = deadman && ((hasPad && button(PAD.dpadLeft)) || keys.has(KEYS.group2));
       const dRight = deadman && ((hasPad && button(PAD.dpadRight)) || keys.has(KEYS.group3));
-      const btnX = deadman && ((hasPad && button(PAD.x)) || keys.has(KEYS.modePrev));
-      const btnY = deadman && ((hasPad && button(PAD.y)) || keys.has(KEYS.modeNext));
+      const btnX = deadman && ((hasPad && button(PAD.x)) || keys.has(KEYS.modeNext));
+      const btnY = deadman && ((hasPad && button(PAD.y)) || keys.has(KEYS.modePrev));
       const btnA = deadman && ((hasPad && button(PAD.a)) || keys.has(KEYS.motionWave));
-      const btnLb = deadman && ((hasPad && button(PAD.lb)) || keys.has(KEYS.speedOrHeightUp));
+      const btnRt = deadman && ((hasPad && trigger(PAD.rt)) || keys.has(KEYS.speedOrHeightUp));
       const btnLt = deadman && ((hasPad && trigger(PAD.lt)) || keys.has(KEYS.speedOrHeightDown));
       const btnRb = deadman && ((hasPad && button(PAD.rb)) || keys.has(KEYS.microStep));
       const btnR3 = deadman && ((hasPad && button(PAD.r3)) || keys.has(KEYS.resetFacing));
 
+      // 3pkg 专属双肩组合键与键盘快捷：
+      // - LB + RB + Start (或 Shift + Ctrl + Enter)：三方联动归位（仿真）
+      // - LB + RB + A (或 Shift + Ctrl + Space)：张手收臂复位回 TELEOP
+      // - LB + D-Left / D-Right (或 Alt + 1 / Alt + 2)：一键触发 Model 1 Pick / Model 2 Place
+      const simResetCombo = deadman && btnRb && rawStartPressed;
+      const stowCombo = deadman && btnRb && btnA;
+      const rampConfirmPressed = !deadman && !btnRb && rawStartPressed;
+      const vlaPickCombo =
+        (deadman && hasPad && button(PAD.dpadLeft) && profile === "safe") ||
+        (keys.has(KEYS.vlaMod) && keys.has("1"));
+      const vlaPlaceCombo =
+        (deadman && hasPad && button(PAD.dpadRight) && profile === "safe") ||
+        (keys.has(KEYS.vlaMod) && keys.has("2"));
+
       const events: IntentEvent[] = [];
 
       if (edge(estopPressed, "estop")) events.push("estop");
+      if (edge(simResetCombo, "simReset")) {
+        resetToIdleStand();
+        facingYaw = 0;
+        events.push("simReset");
+      }
       if (edge(softPausePressed, "softPause")) {
         resetToIdleStand();
         events.push("softPause");
@@ -248,7 +273,7 @@ export function createIntentReader(opts: {
 
         const curModes = sets[motionSet] ?? sets[0];
         if (motionSet === 2 && profile === "full") {
-          // 拳击组动作触发
+          // 拳击组动作触发（对齐 3pkg xbox_sonic_teleop.py）
           if (edge(btnY, "y")) {
             boxingActionMode = LocomotionModeId.RANDOM_PUNCH;
             boxingRevertAt = now + 600;
@@ -258,7 +283,7 @@ export function createIntentReader(opts: {
           } else if (edge(btnLt, "lt")) {
             boxingActionMode = LocomotionModeId.LEFT_HOOK;
             boxingRevertAt = now + 600;
-          } else if (edge(btnLb, "lb")) {
+          } else if (edge(btnRt, "rt")) {
             boxingActionMode = LocomotionModeId.RIGHT_HOOK;
             boxingRevertAt = now + 600;
           }
@@ -266,11 +291,12 @@ export function createIntentReader(opts: {
             boxingActionMode = null;
           }
         } else if (curModes.length > 1) {
+          // 对齐 3pkg xbox_sonic_teleop.py：X 切下一个，Y 切上一个
           if (edge(btnX, "x")) {
-            setIndex[motionSet] = (setIndex[motionSet] - 1 + curModes.length) % curModes.length;
+            setIndex[motionSet] = (setIndex[motionSet] + 1) % curModes.length;
           }
           if (edge(btnY, "y")) {
-            setIndex[motionSet] = (setIndex[motionSet] + 1) % curModes.length;
+            setIndex[motionSet] = (setIndex[motionSet] - 1 + curModes.length) % curModes.length;
           }
         }
       }
@@ -280,20 +306,32 @@ export function createIntentReader(opts: {
       const normW = readAxis(AXES.wz, KEYS.turnL, KEYS.turnR, true);
       const stickMag = Math.min(1, Math.hypot(normX, normY));
 
-      // 仅组 0 且原地站稳时，RT + A 触发挥手
-      if (deadman && motionSet === 0 && stickMag <= 0.01 && edge(btnA, "waveA")) {
-        events.push("motionWave");
+      // 3pkg VLA 与持物组合键（原地站稳生效）
+      if (stickMag <= 0.05) {
+        if (edge(vlaPickCombo, "vlaPick")) events.push("vlaPick");
+        if (edge(vlaPlaceCombo, "vlaPlace")) events.push("vlaPlace");
+        if (edge(stowCombo, "devStow")) {
+          events.push("devStow");
+        } else if (deadman && !btnRb && motionSet === 0 && edge(btnA, "waveA")) {
+          // HOLD 态触发搬运姿，空手 TELEOP 态触发挥手（由 loop.ts 根据模式路由）
+          events.push("devCarry");
+          events.push("motionWave");
+        }
       }
 
       // 更新边沿状态缓存
       const activeActions = new Set<string>();
       const trackList: [boolean, string][] = [
         [estopPressed, "estop"],
+        [simResetCombo, "simReset"],
         [softPausePressed, "softPause"],
         [rampConfirmPressed, "rampConfirm"],
         [keys.has(KEYS.fsmDamp), "fsmDamp"],
         [keys.has(KEYS.fsmStand), "fsmStand"],
         [keys.has(KEYS.fsmWalk), "fsmWalk"],
+        [vlaPickCombo, "vlaPick"],
+        [vlaPlaceCombo, "vlaPlace"],
+        [stowCombo, "devStow"],
         [btnR3, "r3"],
         [dUp, "g0"],
         [dDown, "g1"],
@@ -302,7 +340,7 @@ export function createIntentReader(opts: {
         [btnX, "x"],
         [btnY, "y"],
         [btnA, "waveA"],
-        [btnLb, "lb"],
+        [btnRt, "rt"],
         [btnLt, "lt"],
         [btnRb, "rb"],
       ];
@@ -325,10 +363,17 @@ export function createIntentReader(opts: {
         const curModes = sets[motionSet] ?? sets[0];
         const selectedMode = curModes[setIndex[motionSet] % curModes.length] ?? LocomotionModeId.SLOW_WALK;
 
-        // 连续调速（组 0 / 组 3）或连续调蹲高（组 1）
+        // 先更新朝向角（对齐官方 xbox_sonic_teleop.py：先更新 facingYaw，再用其旋转 movement 到世界航向系）
+        const yawLimit = limits.wz || 0.9;
+        wz = clamp(normW * (microStep ? 0.5 : 1.0) * yawLimit, -yawLimit, yawLimit);
+        if (Math.abs(wz) > 1e-4 && dt > 0) {
+          facingYaw = Math.atan2(Math.sin(facingYaw + wz * dt), Math.cos(facingYaw + wz * dt));
+        }
+
+        // 连续调速（组 0 / 组 3）或连续调蹲高（组 1）：对齐 3pkg 原包 RT=加/抬，LT=减/蹲
         if (SQUAT_HEIGHT_MODES.has(selectedMode)) {
           const [minH, maxH] = getHeightRange();
-          const hDelta = (btnLb ? 1 : 0) - (btnLt ? 1 : 0);
+          const hDelta = (btnRt ? 1 : 0) - (btnLt ? 1 : 0);
           if (hDelta !== 0 && dt > 0) {
             squatHeight = clamp(squatHeight + hDelta * 0.25 * dt, minH, maxH);
           } else {
@@ -337,7 +382,7 @@ export function createIntentReader(opts: {
           height = Number(squatHeight.toFixed(3));
         } else if (motionSet === 0 || motionSet === 3) {
           const [lo, hi] = getSpeedBounds(selectedMode);
-          const sDelta = (btnLb ? 1 : 0) - (btnLt ? 1 : 0);
+          const sDelta = (btnRt ? 1 : 0) - (btnLt ? 1 : 0);
           if (sDelta !== 0 && dt > 0) {
             targetSpeed = clamp(targetSpeed + sDelta * 0.5 * dt, lo, hi);
           } else {
@@ -347,12 +392,18 @@ export function createIntentReader(opts: {
           speedLevel = targetSpeed <= 0.35 ? 0 : targetSpeed <= 0.65 ? 1 : 2;
         }
 
+        const rotMove = (lx: number, ly: number): [number, number, number] => {
+          const c = Math.cos(facingYaw);
+          const s = Math.sin(facingYaw);
+          return [lx * c - ly * s, lx * s + ly * c, 0];
+        };
+
         if (motionSet === 2 && profile === "full") {
           if (boxingActionMode !== null) {
             mode = boxingActionMode;
           } else if (btnX && stickMag > 0.01) {
             mode = LocomotionModeId.WALK_BOXING;
-            movement = [normX / stickMag, normY / stickMag, 0];
+            movement = rotMove(normX / stickMag, normY / stickMag);
             speed = clamp(stickMag * 0.6, 0.15, 0.7);
           } else {
             mode = LocomotionModeId.IDLE_BOXING;
@@ -361,30 +412,26 @@ export function createIntentReader(opts: {
           mode = selectedMode;
         } else if (stickMag > 0.01) {
           mode = selectedMode;
-          movement = [normX / stickMag, normY / stickMag, 0];
+          const localX = normX / stickMag;
+          const localY = normY / stickMag;
+          movement = rotMove(localX, localY);
           const [lo, hi] = getSpeedBounds(selectedMode);
           let maxCap = microStep ? Math.min(0.3, hi) : clamp(targetSpeed, lo, hi);
-          // 纯侧移限速保护（safe 档 <= 0.45 m/s）
-          if (profile === "safe" && Math.abs(movement[1]) > 0.7 && Math.abs(movement[0]) < 0.3) {
+          // 纯侧移限速保护（safe 档 <= 0.45 m/s，按机身局部横向分量判断）
+          if (profile === "safe" && Math.abs(localY) > 0.7 && Math.abs(localX) < 0.3) {
             maxCap = Math.min(maxCap, 0.45);
           }
           speed = clamp(0.1 + stickMag * (maxCap - 0.1), 0.1, maxCap);
-          vx = clamp(movement[0] * speed, -Math.max(limits.vx, maxCap), Math.max(limits.vx, maxCap));
-          vy = clamp(movement[1] * speed, -Math.max(limits.vy, maxCap), Math.max(limits.vy, maxCap));
+          vx = clamp(localX * speed, -Math.max(limits.vx, maxCap), Math.max(limits.vx, maxCap));
+          vy = clamp(localY * speed, -Math.max(limits.vy, maxCap), Math.max(limits.vy, maxCap));
         } else {
           mode = LocomotionModeId.IDLE;
-        }
-
-        const yawLimit = limits.wz || 0.9;
-        wz = clamp(normW * (microStep ? 0.5 : 1.0) * yawLimit, -yawLimit, yawLimit);
-        if (Math.abs(wz) > 1e-4 && dt > 0) {
-          facingYaw += wz * dt;
         }
       }
 
       const facing: [number, number, number] = [Math.cos(facingYaw), Math.sin(facingYaw), 0];
 
-      // 不按 RT 时，十字键 / 方向键控制右手肘微调（与 RT+十字键切动作组零冲突）
+      // 不按 LB 时，十字键 / 方向键控制右手肘微调（与 LB+十字键切动作组/VLA 零冲突）
       const padArmAllowed = hasPad && dpadControlsArm && !deadman;
       const padArmUp = padArmAllowed && button(PAD.dpadUp) ? 1 : 0;
       const padArmDown = padArmAllowed && button(PAD.dpadDown) ? 1 : 0;
