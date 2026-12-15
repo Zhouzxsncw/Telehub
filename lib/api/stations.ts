@@ -52,15 +52,22 @@ export const stationsApi = {
     );
     return data.station;
   },
-  async setOpsStatus(stationId: string, opsStatus: StationOpsStatus): Promise<Station> {
-    const data = await apiFetch<{ ok: boolean; station: Station }>(
+  async setOpsStatus(stationId: string, opsStatus: StationOpsStatus): Promise<{ station: Station; detail?: string | null }> {
+    const data = await apiFetch<{ ok: boolean; detail?: string | null; station: Station }>(
       `/v1/stations/${encodeURIComponent(stationId)}/ops-status`,
       {
         method: "POST",
         body: JSON.stringify({ ops_status: opsStatus }),
       },
     );
-    return data.station;
+    return { station: data.station, detail: data.detail };
+  },
+  async resetEstop(stationId: string): Promise<{ station: Station; detail: string }> {
+    const data = await apiFetch<{ ok: boolean; detail: string; station: Station }>(
+      `/v1/stations/${encodeURIComponent(stationId)}/reset-estop`,
+      { method: "POST" },
+    );
+    return { station: data.station, detail: data.detail };
   },
   async restart(
     stationId: string,

@@ -202,11 +202,26 @@ export default function StationsPage() {
     setActionNotice("");
     setBusyId(stationId);
     try {
-      const updated = await stationsApi.setOpsStatus(stationId, opsStatus);
+      const { station: updated, detail } = await stationsApi.setOpsStatus(stationId, opsStatus);
       replaceStation(updated);
-      setActionNotice(`工位 ${stationId} 运维状态已更新为 ${opsStatus}`);
+      setActionNotice(detail || `工位 ${stationId} 运维状态已更新为 ${opsStatus}`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "更新运维状态失败");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const onResetRealEstop = async (stationId: string) => {
+    setActionError("");
+    setActionNotice("");
+    setBusyId(stationId);
+    try {
+      const { station: updated, detail } = await stationsApi.resetEstop(stationId);
+      replaceStation(updated);
+      setActionNotice(`✅ ${detail}（工位 ${stationId} 已恢复 READY，可直接重新进入真机）`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "复位真机急停失败");
     } finally {
       setBusyId(null);
     }
@@ -390,6 +405,16 @@ export default function StationsPage() {
 
                   {isAdmin && (
                     <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className={`btn ${r?.latched ? "primary" : ""}`}
+                        style={{ height: 24, padding: "0 10px", fontSize: 11 }}
+                        disabled={isBusy}
+                        onClick={() => void onResetRealEstop(st.id)}
+                        title="现场确认真机安全扶稳后，一键复位 Orin 桥急停、清 B 端 latched 并置为 READY"
+                      >
+                        {isBusy ? "复位中…" : "复位真机急停并置 READY"}
+                      </button>
                       {(["READY", "PENDING_RESET", "CHARGING", "OFFLINE"] as StationOpsStatus[]).map(
                         (ops) => (
                           <button
@@ -397,7 +422,7 @@ export default function StationsPage() {
                             type="button"
                             className="btn"
                             style={{ height: 24, padding: "0 8px", fontSize: 11 }}
-                            disabled={isBusy || st.opsStatus === ops}
+                            disabled={isBusy || (st.opsStatus === ops && !(ops === "READY" && r?.latched))}
                             onClick={() => void onSetOpsStatus(st.id, ops)}
                           >
                             设为 {ops}

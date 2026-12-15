@@ -95,3 +95,38 @@ async def probe_edge_b(ws_url: Optional[str] = None, timeout_s: float = 1.5) -> 
             checked_at=now,
             error=f"无法连接 B 端 ({url}): {exc}",
         )
+
+
+async def reset_edge_b_real_estop(
+    ws_url: Optional[str] = None,
+    host: Optional[str] = None,
+    timeout_s: float = 12.0,
+) -> tuple[bool, str]:
+    """
+    管理员显式复位真机急停：通过 B 端 :8765/control 无会话指令 reset_real_estop，
+    清掉 Orin 桥急停锁存与 B 端 latched 状态（仅在无活跃真机会话且 Orin 为 REMOTE 态时生效）。
+    """
+    url = ws_url or settings.edge_b_control_url
+    payload: dict[str, Any] = {"type": "reset_real_estop"}
+    if host:
+        payload["host"] = host
+    try:
+        async with websockets.connect(url, open_timeout=3.0, close_timeout=0.5, proxy=None) as ws:
+            await ws.send(json.dumps(payload))
+            deadline = time.monotonic() + timeout_s
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False, "等待 B 端复位真机急停响应超时"
+                raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                msg = json.loads(raw) if isinstance(raw, str) else {}
+                if msg.get("type") != "event":
+                    continue
+                ev = msg.get("event")
+                data = msg.get("data") or {}
+                if ev == "estop_reset_done":
+                    return True, f"已复位真机急停 ({data.get('host') or host or 'Orin'})"
+                if ev in ("estop_reset_failed", "bridge_unreachable", "bad_message"):
+                    return False, str(data.get("detail") or f"B 端拒绝复位 ({ev})")
+    except Exception as exc:
+        return False, f"连接 B 端复位真机急停失败 ({url}): {exc}"

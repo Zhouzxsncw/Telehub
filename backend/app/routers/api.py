@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from ..auth import AuthUser, get_optional_user, require_admin, require_non_viewer
 from ..config import settings
 from ..dev_container_manager import dev_container_manager
-from ..edge_probe import EdgeReadiness
+from ..edge_probe import EdgeReadiness, reset_edge_b_real_estop
 from ..models import SimTier, Station, StationOpsStatus
 from ..resource_manager import ResourceError, _ts, resource_manager
 from ..schemas import (
@@ -445,16 +445,68 @@ async def update_station_ops_status(
     req: StationOpsUpdateRequest,
     admin: AuthUser = Depends(require_admin),
 ) -> dict:
+    target_status = StationOpsStatus(req.ops_status)
     try:
         st = resource_manager.update_station_ops_status(
             station_id=station_id,
-            ops_status=StationOpsStatus(req.ops_status),
+            ops_status=target_status,
             admin=admin,
         )
     except ResourceError as exc:
         _raise_resource_error(exc)
-    readiness = await resource_manager.get_readiness(st, force=False)
-    return {"ok": True, "station": _build_station_payload(st, readiness, admin)}
+    detail: Optional[str] = None
+    if target_status == StationOpsStatus.READY:
+        # 管理员设为 READY 时同步复位 B 端 latched 与 Orin 桥急停（无活跃会话时生效）
+        ws_url = f"ws://{st.edge_b_host}:{st.edge_b_port}/control"
+        ok, msg = await reset_edge_b_real_estop(ws_url=ws_url, host=st.orin_host)
+        detail = msg if ok else f"运维状态已置 READY，但真机桥复位提示：{msg}"
+        station_logger.info(
+            "station=%s event=ops_ready_reset_estop admin=%s ok=%s detail=%s",
+            station_id,
+            admin.username,
+            ok,
+            msg,
+        )
+    readiness = await resource_manager.get_readiness(st, force=(target_status == StationOpsStatus.READY))
+    return {"ok": True, "detail": detail, "station": _build_station_payload(st, readiness, admin)}
+
+
+@router.post("/v1/stations/{station_id}/reset-estop")
+async def reset_station_real_estop(
+    station_id: str,
+    admin: AuthUser = Depends(require_admin),
+) -> dict:
+    """管理员现场确认安全后，一键复位 Orin 桥急停 + 清除 B 端 latched + 工位置为 READY。"""
+    try:
+        st = resource_manager.get_station(station_id)
+    except ResourceError as exc:
+        _raise_resource_error(exc)
+
+    ws_url = f"ws://{st.edge_b_host}:{st.edge_b_port}/control"
+    ok, msg = await reset_edge_b_real_estop(ws_url=ws_url, host=st.orin_host)
+    station_logger.info(
+        "station=%s event=admin_reset_estop admin=%s ok=%s detail=%s",
+        station_id,
+        admin.username,
+        ok,
+        msg,
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=409 if "活跃" in msg or "local" in msg.lower() else 502,
+            detail={"code": "ESTOP_RESET_FAILED", "message": msg},
+        )
+    st = resource_manager.update_station_ops_status(
+        station_id=station_id,
+        ops_status=StationOpsStatus.READY,
+        admin=admin,
+    )
+    readiness = await resource_manager.get_readiness(st, force=True)
+    return {
+        "ok": True,
+        "detail": msg,
+        "station": _build_station_payload(st, readiness, admin),
+    }
 
 
 @router.post("/v1/stations/{station_id}/restart")
