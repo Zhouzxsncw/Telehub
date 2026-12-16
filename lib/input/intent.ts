@@ -126,8 +126,8 @@ export function createIntentReader(opts: {
 
   let motionSet: MotionSetId = 0;
   const setIndex: Record<MotionSetId, number> = { 0: 0, 1: 0, 2: 0, 3: 0 };
-  let targetSpeed = 0.55;
-  let speedLevel: 0 | 1 | 2 = 1;
+  let targetSpeed = 0.35;
+  let speedLevel: 0 | 1 | 2 = 0;
   let squatHeight = 0.78;
   let boxingActionMode: number | null = null;
   let boxingRevertAt = 0;

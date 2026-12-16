@@ -228,10 +228,10 @@ export default function AssetsPage() {
   const handleFile = useCallback(
     async (file: File) => {
       setError("");
-      setBusy("解析资产…");
+      setBusy("解析中…");
       try {
         const parsed = await parseSimFile(file);
-        setBusy("构建并校验（加载 MuJoCo）…");
+        setBusy("校验中…");
         const engine = await SimEngine.create(parsed);
         const stats = engine.stats;
         engine.dispose();
@@ -331,10 +331,10 @@ export default function AssetsPage() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>资产与策略库 (Assets)</h1>
+        <h1>资产与策略库</h1>
         <div className="sp">
           <Link className="btn" href="/m/sandbox">
-            打开本地沙盒
+            打开沙盒
           </Link>
           {section === "local" && (
             <button
@@ -345,7 +345,7 @@ export default function AssetsPage() {
                 setUploadOpen(true);
               }}
             >
-              上传本地 WASM 资产
+              上传资产
             </button>
           )}
         </div>
@@ -354,11 +354,11 @@ export default function AssetsPage() {
       <div className="plaza-pills" style={{ marginBottom: 14 }}>
         {(
           [
-            { key: "policies", label: "云端策略包 (快速上传 & 验签)" },
-            { key: "dev", label: "云端开发容器 (Dev Container)" },
-            { key: "scenes", label: "云端仿真场景 (BYOS)" },
+            { key: "policies", label: "云端策略包" },
+            { key: "dev", label: "云端开发容器" },
+            { key: "scenes", label: "云端仿真场景" },
             { key: "catalog", label: "平台机型与基础镜像" },
-            { key: "local", label: "本地 WASM 资产库 (3D 预览)" },
+            { key: "local", label: "本地 WASM 资产库" },
           ] as const
         ).map((s) => (
           <button
@@ -430,7 +430,7 @@ export default function AssetsPage() {
             className="panel-body"
             style={{ minHeight: 180, display: "grid", placeItems: "center", color: "var(--muted)" }}
           >
-            没有匹配的仿真资产
+            无匹配资产
           </div>
         </section>
       ) : (
@@ -458,7 +458,7 @@ export default function AssetsPage() {
                       setPreviewId(item.id);
                     }}
                   >
-                    查看 3D
+                    预览
                   </button>
                 </div>
 
@@ -477,11 +477,11 @@ export default function AssetsPage() {
 
                 <div className="plaza-actions">
                   <Link className="btn primary" href={useHref(item)}>
-                    在本地沙盒打开
+                    打开
                   </Link>
                   {(item.files || item.mjbUrl) && (
                     <button type="button" className="btn" onClick={() => setPreviewId(item.id)}>
-                      查看 3D
+                      预览
                     </button>
                   )}
                   {!item.builtin ? (
@@ -603,7 +603,7 @@ export default function AssetsPage() {
                 </button>
               )}
               <Link className="btn primary" href={useHref(previewItem)}>
-                在遥操中使用
+                打开
               </Link>
             </div>
           </div>
@@ -619,7 +619,7 @@ export default function AssetsPage() {
         >
           <div className="plaza-modal" style={{ width: "min(520px, 100%)" }} onClick={(e) => e.stopPropagation()}>
             <div className="plaza-modal-head">
-              <h2>上传仿真资产</h2>
+              <h2>上传资产</h2>
               <button
                 type="button"
                 className="btn"
@@ -677,14 +677,7 @@ export default function AssetsPage() {
               }}
               style={dragging ? { borderColor: "var(--accent)", color: "var(--accent-strong)" } : undefined}
             >
-              <b>上传仿真资产</b>
-              {uploadKind === "robot"
-                ? "机器人：本体、关节与执行器"
-                : uploadKind === "scene"
-                  ? "场景：地面、桌台、道具与相机"
-                  : "环境：灯光、材质等叠加内容"}
-              <br />
-              拖入或点击选择 .xml（MJCF）或 .zip（XML + 网格）
+              拖入或点击选择 .xml（MJCF）或 .zip
               <input
                 type="file"
                 accept=".xml,.zip,.mjz,.tar.gz,.tgz"
@@ -697,10 +690,6 @@ export default function AssetsPage() {
                 }}
               />
             </label>
-
-            <div className="meta" style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.6 }}>
-              资产将保存在浏览器本地 IndexedDB 中；组合时场景控制物理与渲染选项，机器人挂载到场景原点。
-            </div>
           </div>
         </div>
       )}

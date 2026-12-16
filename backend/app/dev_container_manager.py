@@ -332,6 +332,25 @@ class DevContainerManager:
             # 1. Check every container reported by B
             for cid, info in b_map.items():
                 row = db_rows.get(cid)
+                if row is None:
+                    # 防止 B 端更换局域网 IP 后被误判为孤儿容器而触发 dev_destroy 销毁用户工作区：
+                    # 按主键回查全表，若该容器在 DB 中仍为非 DELETED/DELETING 状态，则自动迁移其 edge_b_host
+                    any_row = db.get(DevContainer, cid)
+                    if any_row is not None and any_row.status not in (
+                        DevContainerStatus.DELETED,
+                        DevContainerStatus.DELETING,
+                    ):
+                        old_host = any_row.edge_b_host
+                        any_row.edge_b_host = host
+                        db_rows[cid] = any_row
+                        row = any_row
+                        status_fixed += 1
+                        station_logger.warning(
+                            "dev_reconcile event=migrate_host container_id=%s old_host=%s new_host=%s",
+                            cid,
+                            old_host,
+                            host,
+                        )
                 if row is None or row.status in (DevContainerStatus.DELETED, DevContainerStatus.DELETING):
                     orphans.append(cid)
                     continue

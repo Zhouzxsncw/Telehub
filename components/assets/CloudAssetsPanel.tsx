@@ -65,7 +65,7 @@ export default function CloudAssetsPanel({
       setPolicies(pols);
       setScenes(scs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "无法读取云端资产与目录（请确认 Platform A :8000 已启动）");
+      setError(err instanceof Error ? err.message : "无法读取云端资产");
     } finally {
       setLoading(false);
     }
@@ -81,7 +81,7 @@ export default function CloudAssetsPanel({
   const handleUploadPolicy = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pFile) {
-      setError("请选择策略包 .zip / .tar.gz / .tgz 文件");
+      setError("请选择策略包");
       return;
     }
     setPUploading(true);
@@ -102,8 +102,8 @@ export default function CloudAssetsPanel({
       setPFile(null);
       setNotice(
         created.verified
-          ? `策略「${created.name}」上传成功，已自动继承同 SHA256 永久通行证 (verified)！`
-          : `策略「${created.name}」上传成功（SHA256: ${created.sha256.slice(0, 12)}…），请点击「冒烟验签」解锁真机评测。`,
+          ? `「${created.name}」上传成功 · verified`
+          : `「${created.name}」上传成功 · SHA256 ${created.sha256.slice(0, 12)}… · 待冒烟验签`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "策略包上传失败");
@@ -115,7 +115,7 @@ export default function CloudAssetsPanel({
   const handleUploadScene = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sFile) {
-      setError("请选择自定义环境场景 .zip / .tar.gz / .tgz 文件");
+      setError("请选择场景包");
       return;
     }
     setSUploading(true);
@@ -130,7 +130,7 @@ export default function CloudAssetsPanel({
       setScenes((prev) => [created, ...prev]);
       setSName("");
       setSFile(null);
-      setNotice(`云仿真场景包「${created.name}」已上传（SHA256: ${created.sha256.slice(0, 12)}…）。`);
+      setNotice(`「${created.name}」已上传 · SHA256 ${created.sha256.slice(0, 12)}…`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "场景包上传失败");
     } finally {
@@ -186,14 +186,14 @@ export default function CloudAssetsPanel({
         <>
           <div className="panel">
             <div className="panel-head">
-              <span>上传用户策略包（BYOC · 支持 .pt / .pth / .safetensors / .onnx，无需传 Docker 镜像）</span>
+              <span>上传策略包</span>
               <div className="sp" style={{ display: "flex", gap: 6 }}>
                 <Link
                   className="btn"
                   href="/m/guide?tab=cloud-policy"
                   style={{ height: 26, fontSize: 11.5 }}
                 >
-                  契约与 .pt / .onnx 适配指南
+                  适配指南
                 </Link>
                 <a
                   className="btn"
@@ -201,7 +201,7 @@ export default function CloudAssetsPanel({
                   download="tongrobot_vla_sdk.py"
                   style={{ height: 26, fontSize: 11.5 }}
                 >
-                  下载 tongrobot_vla_sdk.py 模板
+                  SDK 模板
                 </a>
               </div>
             </div>
@@ -235,7 +235,7 @@ export default function CloudAssetsPanel({
                 />
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-                <span style={{ whiteSpace: "nowrap" }}>绑定目标机型（平台锁定）</span>
+                <span style={{ whiteSpace: "nowrap" }}>目标机型</span>
                 <select className="input" value={pRobot} onChange={(e) => setPRobot(e.target.value)}>
                   {(catalog?.robots ?? [{ id: "g1_dex3", name: "Unitree G1 + Dex3-1 (43 DoF)" }]).map(
                     (r) => (
@@ -247,13 +247,13 @@ export default function CloudAssetsPanel({
                 </select>
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-                <span style={{ whiteSpace: "nowrap" }}>路线 2 开发者基础镜像（用户基于此构建环境）</span>
+                <span style={{ whiteSpace: "nowrap" }}>基础镜像</span>
                 <select className="input" value={pImage} onChange={(e) => setPImage(e.target.value)}>
                   {(
                     catalog?.images.filter((img) => img.selectable !== false) ?? [
                       {
                         id: "mvp/g1-dev-base:1.0",
-                        label: "G1 开发者基础镜像 (1.03 GB · CPU-only · 路线 2 构建底座)",
+                        label: "G1 开发者基础镜像",
                       },
                     ]
                   ).map((img) => (
@@ -270,13 +270,13 @@ export default function CloudAssetsPanel({
                   value={pMode}
                   onChange={(e) => setPMode(e.target.value as PolicyMode)}
                 >
-                  <option value="vla_with_sonic">模式 A：VLA (64+7+7) + 平台 SONIC（推荐）</option>
-                  <option value="custom_wbc">模式 B：自定义全身 WBC</option>
-                  <option value="vla_with_custom_wbc">模式 C：VLA + 自定义 WBC</option>
+                  <option value="vla_with_sonic">A · VLA + SONIC</option>
+                  <option value="custom_wbc">B · 自定义 WBC</option>
+                  <option value="vla_with_custom_wbc">C · VLA + 自定义 WBC</option>
                 </select>
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-                <span style={{ whiteSpace: "nowrap" }}>入口类 (module:ClassName)</span>
+                <span style={{ whiteSpace: "nowrap" }}>入口类</span>
                 <input
                   className="input mono"
                   value={pEntrypoint}
@@ -286,7 +286,7 @@ export default function CloudAssetsPanel({
                 />
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-                <span style={{ whiteSpace: "nowrap" }}>策略代码 + 权重包 (.zip / .tar.gz)</span>
+                <span style={{ whiteSpace: "nowrap" }}>策略包</span>
                 <input
                   className="input"
                   style={{ padding: "5px 8px", height: 34 }}
@@ -298,7 +298,7 @@ export default function CloudAssetsPanel({
               </label>
               <div style={{ display: "flex", alignItems: "flex-end" }}>
                 <button type="submit" className="btn primary block" style={{ height: 34 }} disabled={pUploading}>
-                  {pUploading ? "正在上传并计算 SHA256…" : "上传策略包"}
+                  {pUploading ? "上传中…" : "上传"}
                 </button>
               </div>
             </form>
@@ -321,8 +321,7 @@ export default function CloudAssetsPanel({
                       : undefined
                   }
                 >
-                  <b>{valReport.passed ? "验签通过 (verified 永久通行证已生效)" : "验签未通过"}</b> ·{" "}
-                  {valReport.detail}
+                  <b>{valReport.passed ? "验签通过" : "验签未通过"}</b> · {valReport.detail}
                   {valReport.avg_step_ms != null && (
                     <span className="mono">
                       {" "}
@@ -349,7 +348,7 @@ export default function CloudAssetsPanel({
                     whiteSpace: "nowrap",
                   }}
                 >
-                  <span>验签挂载场景：</span>
+                  <span>验签场景</span>
                   <select
                     className="input"
                     style={{
@@ -362,7 +361,7 @@ export default function CloudAssetsPanel({
                     value={valSceneId}
                     onChange={(e) => setValSceneId(e.target.value)}
                   >
-                    <option value="">平台默认标准场景</option>
+                    <option value="">平台默认场景</option>
                     {scenes.map((s) => (
                       <option key={s.id} value={String(s.id)}>
                         {s.name}
@@ -382,11 +381,9 @@ export default function CloudAssetsPanel({
             </div>
             <div className="panel-body">
               {loading ? (
-                <p className="prepare-note">正在加载策略列表…</p>
+                <p className="prepare-note">加载中…</p>
               ) : policies.length === 0 ? (
-                <p className="prepare-note">
-                  暂无云端策略包
-                </p>
+                <p className="prepare-note">暂无策略包</p>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                   {policies.map((pol) => (
@@ -411,14 +408,14 @@ export default function CloudAssetsPanel({
                           </span>
                           <span className={`pill ${pol.verified ? "ok" : "warn"}`}>
                             <span className="dot" />
-                            {pol.verified ? "① 冒烟通过" : "① 待冒烟验签"}
+                            {pol.verified ? "① 冒烟通过" : "① 待冒烟"}
                           </span>
                           <span className={`pill ${pol.sim_verified ? "ok" : pol.verified ? "info" : "purple"}`}>
                             <span className="dot" />
                             {pol.sim_verified
-                              ? "② 云仿真通过 · 可上真机"
+                              ? "② 云仿真通过"
                               : pol.verified
-                                ? "② 待云仿真交互验收"
+                                ? "② 待云仿真"
                                 : "② 待解锁"}
                           </span>
                           {pol.source_type === "dev_freeze" && (
@@ -432,7 +429,7 @@ export default function CloudAssetsPanel({
                         </div>
                         {pol.validation_report?.detail && (
                           <div style={{ fontSize: 11.5, color: pol.verified ? "#15803d" : "#b91c1c" }}>
-                            最近报告：{pol.validation_report.detail}
+                            报告：{pol.validation_report.detail}
                             {pol.validation_report.avg_step_ms != null &&
                               ` (avg ${pol.validation_report.avg_step_ms} ms)`}
                           </div>
@@ -446,14 +443,14 @@ export default function CloudAssetsPanel({
                           onClick={() => void handleValidatePolicy(pol)}
                           disabled={valStatus === "downloading" || valStatus === "validating"}
                         >
-                          {pol.verified ? "重新冒烟验签" : "① 无头冒烟验签"}
+                          {pol.verified ? "重新验签" : "冒烟验签"}
                         </button>
                         {pol.verified && (
                           <Link
                             className={`btn ${!pol.sim_verified ? "primary" : ""}`}
                             href={`/m/workspace?route=sim&policy=${pol.id}`}
                           >
-                            {pol.sim_verified ? "云仿真测试" : "② 去云仿真验收 →"}
+                            {pol.sim_verified ? "云仿真测试" : "云仿真验收"}
                           </Link>
                         )}
                         {pol.verified && pol.sim_verified && (
@@ -461,7 +458,7 @@ export default function CloudAssetsPanel({
                             className="btn primary"
                             href={`/m/workspace?route=real&policy=${pol.id}`}
                           >
-                            ③ 去真机评测 →
+                            真机评测
                           </Link>
                         )}
                         <button
@@ -488,7 +485,7 @@ export default function CloudAssetsPanel({
         <>
           <div className="panel">
             <div className="panel-head">
-              <span>上传自定义云仿真环境包（BYOS · B 端启动时强制挂载平台锁定机器人本体）</span>
+              <span>上传场景包</span>
             </div>
             <form
               className="panel-body"
@@ -506,7 +503,7 @@ export default function CloudAssetsPanel({
                 />
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                适配机器人机型
+                适配机型
                 <select className="input" value={sRobot} onChange={(e) => setSRobot(e.target.value)}>
                   {(catalog?.robots ?? [{ id: "g1_dex3", name: "Unitree G1 + Dex3-1 (43 DoF)" }]).map(
                     (r) => (
@@ -518,7 +515,7 @@ export default function CloudAssetsPanel({
                 </select>
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-                <span style={{ whiteSpace: "nowrap" }}>环境 XML + Mesh (.zip / .tar.gz)</span>
+                <span style={{ whiteSpace: "nowrap" }}>场景包</span>
                 <input
                   className="input"
                   style={{ padding: "5px 8px", height: 34 }}
@@ -530,7 +527,7 @@ export default function CloudAssetsPanel({
               </label>
               <div style={{ display: "flex", alignItems: "flex-end" }}>
                 <button type="submit" className="btn primary block" style={{ height: 34 }} disabled={sUploading}>
-                  {sUploading ? "正在上传…" : "上传场景包"}
+                  {sUploading ? "上传中…" : "上传"}
                 </button>
               </div>
             </form>
@@ -538,11 +535,11 @@ export default function CloudAssetsPanel({
 
           <div className="panel">
             <div className="panel-head">
-              <span>已上传云仿真场景包 ({scenes.length})</span>
+              <span>已上传场景包 ({scenes.length})</span>
             </div>
             <div className="panel-body">
               {scenes.length === 0 ? (
-                <p className="prepare-note">暂无自定义场景包</p>
+                <p className="prepare-note">暂无场景包</p>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   {scenes.map((sc) => (
@@ -564,7 +561,7 @@ export default function CloudAssetsPanel({
                           <span className="chip">{sc.robot_model}</span>
                           <span className={`pill ${sc.verified ? "ok" : "purple"}`}>
                             <span className="dot" />
-                            {sc.verified ? "已通过仿真验签" : "待验证"}
+                            {sc.verified ? "已验签" : "待验证"}
                           </span>
                         </div>
                         <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
@@ -594,7 +591,7 @@ export default function CloudAssetsPanel({
         <div className="route-grid">
           <div className="panel">
             <div className="panel-head">
-              <span>平台锁定机器人机型（关节序与观测 Schema 锁定）</span>
+              <span>机器人机型</span>
             </div>
             <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {(catalog?.robots ?? []).map((r) => (
@@ -605,7 +602,6 @@ export default function CloudAssetsPanel({
                       {r.id} · {r.control_hz} Hz
                     </span>
                   </div>
-                  <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--muted)" }}>{r.description}</p>
                 </div>
               ))}
             </div>
@@ -613,7 +609,7 @@ export default function CloudAssetsPanel({
 
           <div className="panel">
             <div className="panel-head">
-              <span>B 端实际内置镜像（共 2 套 · 路线 1 遥操与路线 2 开发严格解耦）</span>
+              <span>内置镜像</span>
             </div>
             <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {(catalog?.images ?? []).map((img) => {
@@ -633,13 +629,10 @@ export default function CloudAssetsPanel({
                       </div>
                       <span className={`pill ${isRoute1 ? "info" : "ok"}`}>
                         <span className="dot" />
-                        {isRoute1 ? "路线 1 常驻遥操专用 · 系统托管" : "路线 2 开发者基座 · 可基于此构建"}
+                        {isRoute1 ? "路线 1 · 遥操专用" : "路线 2 · 开发者基座"}
                       </span>
                     </div>
-                    <p style={{ margin: "6px 0 8px", fontSize: 12, color: "var(--muted)", lineHeight: 1.55 }}>
-                      {img.description}
-                    </p>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
                       {img.packages.map((pkg) => (
                         <span key={pkg} className="chip mono" style={{ fontSize: 10.5 }}>
                           {pkg}

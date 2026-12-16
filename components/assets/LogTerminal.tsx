@@ -148,7 +148,7 @@ export default function LogTerminal({
               cursor: "pointer",
             }}
           >
-            {copied ? "已复制" : "复制日志"}
+            {copied ? "已复制" : "复制"}
           </button>
           {onClear && (
             <button

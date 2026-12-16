@@ -114,19 +114,19 @@ export default function LargeFileUploader({
     abortRef.current?.abort();
     abortRef.current = null;
     setUploading(false);
-    setStatusMsg("已暂停上传（断点已保留在容器 .part 文件中，下次点击「开始上传」自动从断点续传）。");
+    setStatusMsg("已暂停 · 断点已保留");
   };
 
   const handleUpload = async () => {
     if (!file) return;
     const cleanPath = targetPath.trim().replace(/^\/+/, "");
     if (!cleanPath) {
-      setError("请填写目标保存路径（相对于 /workspace）");
+      setError("请填写保存路径");
       return;
     }
 
     setError("");
-    setStatusMsg("正在检查容器断点状态…");
+    setStatusMsg("检查断点…");
     setUploading(true);
     setSpeedBps(0);
 
@@ -139,10 +139,10 @@ export default function LargeFileUploader({
       if (st.part_size > 0 && st.part_size < file.size) {
         offset = st.part_size;
         setUploadedBytes(offset);
-        setStatusMsg(`检测到上次未完成断点，正在从 ${formatBytes(offset)} 自动续传…`);
+        setStatusMsg(`从 ${formatBytes(offset)} 续传…`);
       } else {
         setUploadedBytes(0);
-        setStatusMsg("正在分片流式上传（每片 16 MB，不经过 code-server WebSocket）…");
+        setStatusMsg("上传中…");
       }
 
       const startOffset = offset;
@@ -174,7 +174,7 @@ export default function LargeFileUploader({
             if (ctrl.signal.aborted) return;
             lastErr = err;
             setStatusMsg(
-              `分片 @ ${formatBytes(offset)} 波动，第 ${attempt}/${MAX_RETRIES} 次重试中…`,
+              `分片 ${formatBytes(offset)} 重试 ${attempt}/${MAX_RETRIES}…`,
             );
             await new Promise((r) => setTimeout(r, Math.min(8000, attempt * 1500)));
           }
@@ -189,11 +189,11 @@ export default function LargeFileUploader({
       }
 
       setUploading(false);
-      setStatusMsg(`✓ 上传完成：/workspace/${cleanPath} (${formatBytes(file.size)})`);
+      setStatusMsg(`✓ 已上传 /workspace/${cleanPath} (${formatBytes(file.size)})`);
 
       if (autoExtract && isArchiveName(cleanPath)) {
         setExtracting(true);
-        setStatusMsg(`上传完成，正在容器内解压 /workspace/${cleanPath} → /workspace/${extractDest || "."}（18 GB 压缩包约需 2~5 分钟）…`);
+        setStatusMsg(`解压 /workspace/${cleanPath} → /workspace/${extractDest || "."}…`);
         const ext = await devContainersApi.uploadExtract(containerId, {
           path: cleanPath,
           dest: extractDest.trim() || ".",
@@ -201,7 +201,7 @@ export default function LargeFileUploader({
         });
         setExtracting(false);
         setStatusMsg(
-          `✅ 上传并解压完成！共解压 ${ext.extracted_files} 个文件至 /workspace/${ext.dest}（耗时 ${ext.elapsed_s}s）${ext.removed_archive ? "，原压缩包已自动删除" : ""}。`,
+          `✓ 完成 · ${ext.extracted_files} 个文件 → /workspace/${ext.dest} · ${ext.elapsed_s}s${ext.removed_archive ? " · 压缩包已删除" : ""}`,
         );
       }
 
@@ -231,9 +231,7 @@ export default function LargeFileUploader({
       }}
     >
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-        <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-          20 GB+ 高速分片流式上传（16 MB/片 · 断点续传 · 绕过 code-server 内存限制）
-        </div>
+        <div style={{ fontSize: 12.5, fontWeight: 600 }}>分片上传</div>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span className={`pill ${health.ready ? "ok" : "warn"}`} style={{ fontSize: 11 }}>
             <span className="dot" />
@@ -269,7 +267,7 @@ export default function LargeFileUploader({
           }}
         >
           <div>
-            <b>首次使用请先在下方 IDE 终端粘贴运行这 1 行命令启动接收服务（后台常驻，只需一次）：</b>
+            <b>在 IDE 终端运行以下命令启动接收服务：</b>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <code
@@ -288,7 +286,7 @@ export default function LargeFileUploader({
               {START_UPLOAD_SERVER_CMD}
             </code>
             <button type="button" className="btn" style={{ height: 26, fontSize: 11 }} onClick={() => void handleCopyCmd()}>
-              {copiedCmd ? "已复制 ✓" : "复制命令"}
+              {copiedCmd ? "已复制" : "复制"}
             </button>
           </div>
         </div>
@@ -303,7 +301,7 @@ export default function LargeFileUploader({
         }}
       >
         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-          <span>选择本地大文件（如 18 GB `3pkg_dev_live.tar.gz` 或权重）</span>
+          <span>本地文件</span>
           <input
             type="file"
             className="input"
@@ -313,25 +311,25 @@ export default function LargeFileUploader({
         </label>
 
         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-          <span>容器内保存路径（相对于 `/workspace/`）</span>
+          <span>保存路径</span>
           <input
             className="input mono"
             value={targetPath}
             disabled={uploading || extracting}
             onChange={(e) => setTargetPath(e.target.value)}
-            placeholder="例如 3pkg_dev_live.tar.gz 或 models/pick/model.safetensors"
+            placeholder="models/pick/model.safetensors"
           />
         </label>
 
         {file && isArchiveName(targetPath || file.name) && (
           <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-            <span>自动解压目标目录（相对于 `/workspace/`）</span>
+            <span>解压目录</span>
             <input
               className="input mono"
               value={extractDest}
               disabled={uploading || extracting || !autoExtract}
               onChange={(e) => setExtractDest(e.target.value)}
-              placeholder=". 表示直接解压到 /workspace"
+              placeholder="."
             />
           </label>
         )}
@@ -345,11 +343,11 @@ export default function LargeFileUploader({
               disabled={!file || !health.ready || extracting}
               onClick={() => void handleUpload()}
             >
-              {extracting ? "正在容器内解压…" : "开始流式上传"}
+              {extracting ? "解压中…" : "开始上传"}
             </button>
           ) : (
             <button type="button" className="btn danger block" style={{ height: 34 }} onClick={handleCancel}>
-              暂停（保留断点）
+              暂停
             </button>
           )}
         </div>
@@ -364,7 +362,7 @@ export default function LargeFileUploader({
               disabled={uploading || extracting}
               onChange={(e) => setAutoExtract(e.target.checked)}
             />
-            <span>上传完成后自动解压到 `/workspace/{extractDest || "."}`</span>
+            <span>自动解压到 /workspace/{extractDest || "."}</span>
           </label>
           {autoExtract && (
             <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
@@ -374,7 +372,7 @@ export default function LargeFileUploader({
                 disabled={uploading || extracting}
                 onChange={(e) => setRemoveAfter(e.target.checked)}
               />
-              <span>解压完成后自动删除原压缩包（节省磁盘）</span>
+              <span>解压后删除压缩包</span>
             </label>
           )}
         </div>

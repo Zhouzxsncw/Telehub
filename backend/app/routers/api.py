@@ -5,12 +5,19 @@ import urllib.error
 import urllib.request
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 from ..auth import AuthUser, get_optional_user, require_admin, require_non_viewer
 from ..config import settings
+from ..control_trace import list_a_traces, read_a_trace, resolve_a_trace_path
 from ..dev_container_manager import dev_container_manager
-from ..edge_probe import EdgeReadiness, reset_edge_b_real_estop
+from ..edge_probe import (
+    EdgeReadiness,
+    fetch_edge_b_log_tail,
+    fetch_edge_b_logs_list,
+    reset_edge_b_real_estop,
+)
 from ..models import SimTier, Station, StationOpsStatus
 from ..resource_manager import ResourceError, _ts, resource_manager
 from ..schemas import (
@@ -580,4 +587,96 @@ async def restart_station_services(
         "target": req.target,
         "detail": str(data.get("detail") or "B 端仿真服务重启指令已执行"),
         "station": _build_station_payload(st, readiness, user),
+    }
+
+
+_B_LOG_SOURCE_MAP = {
+    "b_real": "real_sessions",
+    "b_sim": "sim_sessions",
+    "b_flight": "dev_live_flight",
+}
+
+
+def _default_edge_b_ws_url() -> str:
+    stations = resource_manager.list_stations()
+    if stations:
+        st = stations[0]
+        return f"ws://{st.edge_b_host}:{st.edge_b_port}/control"
+    return settings.edge_b_control_url
+
+
+@router.get("/v1/logs/control-traces")
+async def list_control_traces(
+    limit: int = Query(default=60, ge=1, le=200),
+    user: Optional[AuthUser] = Depends(get_optional_user),
+) -> dict:
+    """列出 A 端发送日志 + B 端接收/调度日志 + B→C 底层飞行日志。"""
+    a_files = list_a_traces(limit=limit)
+    b_ws = _default_edge_b_ws_url()
+    b_ok, b_files, b_err = await fetch_edge_b_logs_list(b_ws, category="all", limit=limit)
+    return {
+        "a_files": a_files,
+        "b_files": b_files,
+        "b_online": b_ok,
+        "b_error": b_err,
+        "b_ws_url": b_ws,
+    }
+
+
+@router.get("/v1/logs/control-traces/{source}/{filename}")
+async def read_control_trace(
+    source: str,
+    filename: str,
+    limit: int = Query(default=1000, ge=1, le=5000),
+    stage: Optional[str] = Query(default=None),
+    q: Optional[str] = Query(default=None),
+    download: bool = Query(default=False),
+    user: Optional[AuthUser] = Depends(get_optional_user),
+):
+    """读取单份控制链路日志（source: a_trace | b_real | b_sim | b_flight）。"""
+    if source == "a_trace":
+        if download:
+            p = resolve_a_trace_path(filename)
+            if p is None:
+                raise HTTPException(status_code=404, detail="日志文件不存在")
+            return PlainTextResponse(
+                p.read_text(encoding="utf-8", errors="replace"),
+                media_type="application/x-ndjson",
+                headers={"Content-Disposition": f'attachment; filename="{p.name}"'},
+            )
+        res = read_a_trace(filename, limit=limit, stage=stage, q=q)
+        if res is None:
+            raise HTTPException(status_code=404, detail="日志文件不存在")
+        return res
+
+    cat = _B_LOG_SOURCE_MAP.get(source)
+    if cat is None:
+        raise HTTPException(status_code=400, detail=f"不支持的日志来源: {source}")
+
+    b_ws = _default_edge_b_ws_url()
+    ok, data, err = await fetch_edge_b_log_tail(
+        b_ws,
+        category=cat,
+        filename=filename,
+        limit=5000 if download else limit,
+        stage=None if download else stage,
+        q=None if download else q,
+    )
+    if not ok or data is None:
+        raise HTTPException(status_code=502 if "连接" in (err or "") else 404, detail=err or "读取 B 端日志失败")
+
+    if download:
+        lines = [json.dumps(e, ensure_ascii=False) for e in (data.get("entries") or [])]
+        return PlainTextResponse(
+            "\n".join(lines) + ("\n" if lines else ""),
+            media_type="application/x-ndjson",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    return {
+        "source": source,
+        "filename": filename,
+        "total_lines": data.get("total_lines", 0),
+        "matched": data.get("matched", 0),
+        "truncated": data.get("truncated", False),
+        "entries": data.get("entries", []),
     }

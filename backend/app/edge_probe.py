@@ -130,3 +130,73 @@ async def reset_edge_b_real_estop(
                     return False, str(data.get("detail") or f"B 端拒绝复位 ({ev})")
     except Exception as exc:
         return False, f"连接 B 端复位真机急停失败 ({url}): {exc}"
+
+
+async def fetch_edge_b_logs_list(
+    ws_url: Optional[str] = None,
+    *,
+    category: str = "all",
+    limit: int = 60,
+    timeout_s: float = 4.0,
+) -> tuple[bool, list[dict[str, Any]], Optional[str]]:
+    """查询 B 端日志列表（real_sessions / sim_sessions / dev_live_flight）。"""
+    url = ws_url or settings.edge_b_control_url
+    try:
+        async with websockets.connect(url, open_timeout=2.5, close_timeout=0.5, max_size=4 * 1024 * 1024, proxy=None) as ws:
+            await ws.send(json.dumps({"type": "logs_list", "category": category, "limit": limit}))
+            deadline = time.monotonic() + timeout_s
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    return False, [], "等待 B 端 logs_list 超时"
+                raw = await asyncio.wait_for(ws.recv(), timeout=rem)
+                msg = json.loads(raw) if isinstance(raw, str) else {}
+                if msg.get("type") == "logs_list":
+                    files = msg.get("files")
+                    return True, files if isinstance(files, list) else [], None
+                if msg.get("type") == "event" and msg.get("event") in ("bad_message", "logs_error"):
+                    data = msg.get("data") or {}
+                    return False, [], str(data.get("detail") or msg.get("event"))
+    except Exception as exc:
+        return False, [], f"连接 B 端读取日志列表失败: {exc}"
+
+
+async def fetch_edge_b_log_tail(
+    ws_url: Optional[str] = None,
+    *,
+    category: str,
+    filename: str,
+    limit: int = 1000,
+    stage: Optional[str] = None,
+    q: Optional[str] = None,
+    timeout_s: float = 6.0,
+) -> tuple[bool, Optional[dict[str, Any]], Optional[str]]:
+    """读取 B 端单个 JSONL 日志内容（支持 stage 与关键词过滤）。"""
+    url = ws_url or settings.edge_b_control_url
+    try:
+        async with websockets.connect(url, open_timeout=2.5, close_timeout=0.5, max_size=8 * 1024 * 1024, proxy=None) as ws:
+            payload: dict[str, Any] = {
+                "type": "logs_tail",
+                "category": category,
+                "filename": filename,
+                "limit": limit,
+            }
+            if stage:
+                payload["stage"] = stage
+            if q:
+                payload["q"] = q
+            await ws.send(json.dumps(payload))
+            deadline = time.monotonic() + timeout_s
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    return False, None, "等待 B 端 logs_tail 超时"
+                raw = await asyncio.wait_for(ws.recv(), timeout=rem)
+                msg = json.loads(raw) if isinstance(raw, str) else {}
+                if msg.get("type") == "logs_tail":
+                    return True, msg, None
+                if msg.get("type") == "event" and msg.get("event") in ("bad_message", "logs_error"):
+                    data = msg.get("data") or {}
+                    return False, None, str(data.get("detail") or msg.get("event"))
+    except Exception as exc:
+        return False, None, f"连接 B 端读取日志失败: {exc}"

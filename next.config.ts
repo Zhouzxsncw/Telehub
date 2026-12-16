@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   compress: true,
-  allowedDevOrigins: ["10.151.43.59", "localhost", "127.0.0.1"],
+  allowedDevOrigins: ["192.168.50.88", "10.151.43.59", "localhost", "127.0.0.1"],
   async headers() {
     return [
       {

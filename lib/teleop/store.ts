@@ -223,6 +223,7 @@ export const teleop = {
     reArmRequired = false;
     lastUiStateEmit = 0;
     latestRobotStateRef.current = null;
+    activeReader?.resetFacing(0);
     store = { ...initialState(), route };
     emit();
   },
@@ -386,6 +387,7 @@ export const teleop = {
             teleop.log("info", "B", `observe 连接成功 (${String(data?.backend ?? "")})`);
             break;
           case "session_started":
+            activeReader?.resetFacing(0);
             store = {
               ...store,
               policyLive: false,
@@ -399,6 +401,8 @@ export const teleop = {
             teleop.log("info", "B", "子进程已启动，策略预热 / TRT 编译中（心跳持续发送）");
             break;
           case "policy_live":
+            // 新会话进入 RL 时 SONIC 会将当前机身航向锚定为 0°，浏览器同步清零 facingYaw 防止残留朝向角诱发原地急转
+            activeReader?.resetFacing(0);
             store = {
               ...store,
               policyLive: true,

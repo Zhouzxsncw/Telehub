@@ -80,7 +80,7 @@ export default function DevContainerPanel() {
       setError(
         err instanceof Error
           ? err.message
-          : "无法读取开发容器列表（请确认已登录且 Platform A :8000 已启动）",
+          : "无法读取开发容器",
       );
     } finally {
       setLoading(false);
@@ -102,11 +102,11 @@ export default function DevContainerPanel() {
   const atGlobalLimit = quota ? quota.global_running >= quota.global_max_running : false;
   const createDisabled = creating || atUserTotalLimit || atUserRunningLimit || atGlobalLimit;
   const createDisabledReason = atUserTotalLimit
-    ? `已达单人总数上限 (${quota?.user_total}/${quota?.user_max_total})，请先销毁旧容器`
+    ? `已达总数上限 (${quota?.user_total}/${quota?.user_max_total})`
     : atUserRunningLimit
-      ? `已有运行中容器 (${quota?.user_running}/${quota?.user_max_running})，请先休眠`
+      ? `已有运行中容器 (${quota?.user_running}/${quota?.user_max_running})`
       : atGlobalLimit
-        ? `节点全局并发已满 (${quota?.global_running}/${quota?.global_max_running})`
+        ? `全局并发已满 (${quota?.global_running}/${quota?.global_max_running})`
         : "";
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -126,7 +126,7 @@ export default function DevContainerPanel() {
       setCName("");
       setActiveId(res.container.id);
       setNotice(
-        `开发容器 ${res.container.id} 已启动（GPU ${res.container.gpu_enabled ? "已挂载" : "未挂载"} · 单卷上限 ${formatGb(res.container.disk_quota_mb)}）。在 IDE 终端阅读 START_HERE.md 后，依次运行 telehub check → telehub sim → telehub real 即可直连仿真与真机。`,
+        `容器 ${res.container.id} 已启动 · GPU ${res.container.gpu_enabled ? "已挂载" : "未挂载"} · 单卷上限 ${formatGb(res.container.disk_quota_mb)}`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "启动开发容器失败");
@@ -158,7 +158,7 @@ export default function DevContainerPanel() {
       setContainers((prev) => prev.map((c) => (c.id === cid ? res.container : c)));
       setQuota(res.quota);
       if (activeId === cid) setActiveId(null);
-      setNotice(`开发容器 ${cid} 已休眠（CPU/内存已释放，/workspace 磁盘数据保留 7 天）。`);
+      setNotice(`容器 ${cid} 已休眠 · /workspace 保留 7 天`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "休眠开发容器失败");
     } finally {
@@ -175,7 +175,7 @@ export default function DevContainerPanel() {
       setContainers((prev) => prev.filter((c) => c.id !== target.id));
       setQuota(res.quota);
       if (activeId === target.id) setActiveId(null);
-      setNotice(`开发容器 ${target.id} 及其 /workspace 持久卷已彻底销毁，配额与磁盘已释放。`);
+      setNotice(`容器 ${target.id} 已销毁 · 持久卷已删除`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "销毁开发容器失败");
     } finally {
@@ -206,9 +206,7 @@ export default function DevContainerPanel() {
       setFreezeOpen(false);
       setFrozenPolicy(res.policy);
       setValJobId(res.job_id);
-      setNotice(
-        `已冻结只读快照「${res.policy.name}」(SHA256: ${res.policy.sha256.slice(0, 12)}…) 并自动提交 B 端无头冒烟验证；你在开发容器内后续修改代码不会影响此冻结版本。`,
-      );
+      setNotice(`已冻结「${res.policy.name}」· SHA256 ${res.policy.sha256.slice(0, 12)}… · 冒烟验证中`);
       closeWsRef.current = artifactsApi.openValidationWs(res.job_id, {
         onLog: (log) => setValLogs((prev) => [...prev.slice(-299), log]),
         onStatus: (st) => {
@@ -230,21 +228,6 @@ export default function DevContainerPanel() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div
-        className="asset-busy"
-        style={{
-          borderColor: "#bfdbfe",
-          background: "#eff6ff",
-          color: "#1e40af",
-          lineHeight: 1.65,
-        }}
-      >
-        <b>MVP 云端开发直连模式（dev_live · 支持 20 GB+ 双 VLA 常驻显存 · 免冻结重打包）：</b>
-        开发容器运行在 B 端 <code>telehub-dev-net</code>，默认开放 <b>GPU</b>、<b>200 GB</b> 持久卷、外网 <code>pip install</code>（同时严格阻断真机 Orin 网段），不强制自动休眠。
-        在 IDE 中放入 <code>/workspace/code</code>、<code>/workspace/models</code>、<code>/workspace/scene</code> 后，终端依次执行{" "}
-        <code>telehub check</code>（容器内自检）→ <code>telehub sim</code>（直连云仿真并输出链接）→ <code>telehub real</code>（选物理工位并实时核对代码/权重/环境指纹后上真机）。
-      </div>
-
       {/* Quota Summary Strip */}
       {quota && (
         <div
@@ -261,21 +244,21 @@ export default function DevContainerPanel() {
           }}
         >
           <span>
-            <b>我的运行中：</b>
+            <b>运行中：</b>
             <span className="mono">
               {quota.user_running} / {quota.user_max_running}
             </span>
           </span>
           <span style={{ color: "var(--muted)" }}>·</span>
           <span>
-            <b>我的总容器数（含休眠）：</b>
+            <b>总容器数：</b>
             <span className="mono">
               {quota.user_total} / {quota.user_max_total}
             </span>
           </span>
           <span style={{ color: "var(--muted)" }}>·</span>
           <span>
-            <b>B 节点全局并发：</b>
+            <b>全局并发：</b>
             <span className="mono">
               {quota.global_running} / {quota.global_max_running}
             </span>
@@ -289,7 +272,7 @@ export default function DevContainerPanel() {
             className="chip"
             style={{ marginLeft: "auto", background: "var(--accent-soft)", color: "var(--accent-strong)" }}
           >
-            {quota.gpu_allowed ? "MVP 已开放 GPU（支持 Pick+Place 双 VLA 常驻）" : "CPU-only 模式"}
+            {quota.gpu_allowed ? "GPU 已开放" : "CPU-only"}
           </span>
         </div>
       )}
@@ -318,12 +301,12 @@ export default function DevContainerPanel() {
           }}
         >
           <div style={{ fontWeight: 600, color: "var(--danger)", fontSize: 13.5 }}>
-            确认彻底销毁开发容器「{confirmDestroy.name}」({confirmDestroy.id})？
+            销毁「{confirmDestroy.name}」({confirmDestroy.id})？
           </div>
           <div style={{ fontSize: 12, color: "var(--text-2)", lineHeight: 1.6 }}>
-            销毁将执行 <code>docker rm -f</code> 并<b>永久清空</b>持久卷{" "}
+            将执行 <code>docker rm -f</code> 并永久清空持久卷{" "}
             <code>{confirmDestroy.volume_path || `/data/telehub/workspaces/${confirmDestroy.id}`}</code>
-            （当前已占用 <b>{formatGb(confirmDestroy.disk_used_mb)}</b>），此操作不可恢复！若只是暂时离开请使用「休眠」。
+            （已占用 <b>{formatGb(confirmDestroy.disk_used_mb)}</b>），不可恢复。
           </div>
           <div style={{ display: "flex", gap: 8 }}>
             <button
@@ -331,7 +314,7 @@ export default function DevContainerPanel() {
               className="btn danger"
               onClick={() => void executeDestroy(confirmDestroy)}
             >
-              确认永久销毁并删卷
+              确认销毁
             </button>
             <button type="button" className="btn" onClick={() => setConfirmDestroy(null)}>
               取消
@@ -342,7 +325,7 @@ export default function DevContainerPanel() {
 
       <div className="panel">
         <div className="panel-head" style={{ height: "auto", minHeight: 42, padding: "6px 12px", flexWrap: "wrap", gap: 6 }}>
-          <span>新建云端开发容器（Dev Container · {formatGb(quota?.disk_quota_mb ?? 204800)} 持久化 /workspace）</span>
+          <span>新建开发容器 · {formatGb(quota?.disk_quota_mb ?? 204800)} /workspace</span>
           <div className="sp" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <a
               className="btn primary"
@@ -350,7 +333,7 @@ export default function DevContainerPanel() {
               href={devContainersApi.aiAdapterPromptDownloadUrl()}
               download="云端开发容器_AI代码适配提示词.md"
             >
-              下载 AI 适配提示词 (.md)
+              AI 适配提示词
             </a>
             <a
               className="btn"
@@ -358,7 +341,7 @@ export default function DevContainerPanel() {
               href={devContainersApi.startHereDownloadUrl()}
               download="START_HERE.md"
             >
-              下载 START_HERE.md
+              START_HERE.md
             </a>
             <a
               className="btn"
@@ -366,7 +349,7 @@ export default function DevContainerPanel() {
               href={devContainersApi.telehubCliDownloadUrl()}
               download="telehub_cli.py"
             >
-              下载 telehub CLI
+              telehub CLI
             </a>
             <a
               className="btn"
@@ -374,14 +357,14 @@ export default function DevContainerPanel() {
               href={artifactsApi.sdkDownloadUrl()}
               download="tongrobot_vla_sdk.py"
             >
-              下载 SDK 模板
+              SDK 模板
             </a>
             <Link
               className="btn"
               style={{ height: 26, fontSize: 11.5 }}
               href="/m/guide?tab=cloud-policy"
             >
-              云端开发指南
+              开发指南
             </Link>
             <button
               type="button"
@@ -413,7 +396,7 @@ export default function DevContainerPanel() {
             />
           </label>
           <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-            <span>目标机器人机型（锁定）</span>
+            <span>目标机型</span>
             <select className="input" value={cRobot} onChange={(e) => setCRobot(e.target.value)}>
               {(catalog?.robots ?? [{ id: "g1_dex3", name: "Unitree G1 + Dex3-1 (43 DoF)" }]).map(
                 (r) => (
@@ -425,13 +408,13 @@ export default function DevContainerPanel() {
             </select>
           </label>
           <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-            <span>路线 2 基础镜像（用户在此基础上 pip install 适配自己代码）</span>
+            <span>基础镜像</span>
             <select className="input" value={cImage} onChange={(e) => setCImage(e.target.value)}>
               {(
                 catalog?.images.filter((img) => img.selectable !== false) ?? [
                   {
                     id: "mvp/g1-dev-base:1.0",
-                    label: "G1 开发者基础镜像 (1.03 GB · CPU-only · 路线 2 构建底座)",
+                    label: "G1 开发者基础镜像",
                   },
                 ]
               ).map((img) => (
@@ -453,7 +436,7 @@ export default function DevContainerPanel() {
               }}
             >
               <input type="checkbox" checked={cGpu} onChange={(e) => setCGpu(e.target.checked)} />
-              <span>挂载 GPU（默认开启 · 支持 Pick+Place 双 VLA 常驻推理）</span>
+              <span>挂载 GPU</span>
             </label>
           )}
           <div>
@@ -464,7 +447,7 @@ export default function DevContainerPanel() {
               disabled={createDisabled}
               title={createDisabledReason || undefined}
             >
-              {creating ? "正在拉起容器…" : createDisabledReason || "启动开发容器"}
+              {creating ? "启动中…" : createDisabledReason || "启动"}
             </button>
           </div>
         </form>
@@ -484,7 +467,7 @@ export default function DevContainerPanel() {
               磁盘 {formatGb(activeContainer.disk_used_mb)} / {formatGb(activeContainer.disk_quota_mb)}
             </span>
             <span className="chip mono" style={{ background: "#ecfdf5", color: "#15803d", borderColor: "#86efac" }}>
-              终端: telehub check → telehub sim → telehub real
+              telehub check → sim → real
             </span>
             <div className="sp" style={{ flexWrap: "wrap" }}>
               <button
@@ -493,7 +476,7 @@ export default function DevContainerPanel() {
                 style={{ height: 28, fontSize: 11.5 }}
                 onClick={() => setUploadOpen((v) => !v)}
               >
-                {uploadOpen ? "收起大文件上传" : "20 GB+ 大文件分片上传"}
+                {uploadOpen ? "收起上传" : "大文件上传"}
               </button>
               {activeContainer.latest_revision?.sim_verified && (
                 <Link
@@ -501,7 +484,7 @@ export default function DevContainerPanel() {
                   style={{ height: 28, fontSize: 11.5 }}
                   href={`/m/workspace?route=real&dev_rev=${encodeURIComponent(activeContainer.latest_revision.id)}`}
                 >
-                  前往真机选工位 →
+                  真机选工位
                 </Link>
               )}
               <button
@@ -511,15 +494,15 @@ export default function DevContainerPanel() {
                 disabled={activeContainer.disk_used_mb >= activeContainer.disk_quota_mb}
                 title={
                   activeContainer.disk_used_mb >= activeContainer.disk_quota_mb
-                    ? "磁盘已满，请先清理临时文件后再冻结"
-                    : "可选：仅需要归档为静态 BYOC 策略包时使用；日常开发请直接使用 telehub sim / real"
+                    ? "磁盘已满"
+                    : undefined
                 }
                 onClick={() => {
                   setFName(fName || `${activeContainer.name}-v1`);
                   setFreezeOpen((v) => !v);
                 }}
               >
-                {freezeOpen ? "收起冻结表单" : "归档冻结（可选 BYOC）"}
+                {freezeOpen ? "收起" : "归档冻结"}
               </button>
               <a
                 className="btn"
@@ -562,7 +545,7 @@ export default function DevContainerPanel() {
               }}
             >
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span>冻结产物名称</span>
+                <span>产物名称</span>
                 <input
                   className="input"
                   value={fName}
@@ -587,13 +570,13 @@ export default function DevContainerPanel() {
                   value={fMode}
                   onChange={(e) => setFMode(e.target.value as PolicyMode)}
                 >
-                  <option value="vla_with_sonic">模式 A：VLA (64+7+7) + 平台 SONIC</option>
-                  <option value="custom_wbc">模式 B：自定义全身 WBC（支持 .pt）</option>
-                  <option value="vla_with_custom_wbc">模式 C：VLA + 自定义 WBC</option>
+                  <option value="vla_with_sonic">A · VLA + SONIC</option>
+                  <option value="custom_wbc">B · 自定义 WBC</option>
+                  <option value="vla_with_custom_wbc">C · VLA + 自定义 WBC</option>
                 </select>
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span>入口类 (module:ClassName)</span>
+                <span>入口类</span>
                 <input
                   className="input mono"
                   value={fEntrypoint}
@@ -602,13 +585,13 @@ export default function DevContainerPanel() {
                 />
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span>冒烟挂载场景（可选）</span>
+                <span>挂载场景</span>
                 <select
                   className="input"
                   value={fSceneId}
                   onChange={(e) => setFSceneId(e.target.value)}
                 >
-                  <option value="">平台默认标准场景</option>
+                  <option value="">平台默认场景</option>
                   {scenes.map((sc) => (
                     <option key={sc.id} value={String(sc.id)}>
                       {sc.name}
@@ -623,7 +606,7 @@ export default function DevContainerPanel() {
                   style={{ height: 34 }}
                   disabled={freezing}
                 >
-                  {freezing ? "正在冻结快照…" : "确认冻结并冒烟验证"}
+                  {freezing ? "冻结中…" : "冻结并验证"}
                 </button>
               </div>
             </form>
@@ -668,15 +651,14 @@ export default function DevContainerPanel() {
               }
             >
               <span>
-                <b>{valReport.passed ? "① 冒烟验证通过 (verified)" : "冒烟验证未通过"}</b> ·{" "}
-                {valReport.detail}
+                <b>{valReport.passed ? "冒烟验证通过" : "冒烟验证未通过"}</b> · {valReport.detail}
               </span>
               {valReport.passed && frozenPolicy && (
                 <Link
                   className="btn primary"
                   href={`/m/workspace?route=sim&policy=${frozenPolicy.id}`}
                 >
-                  前往 ② 云仿真交互验收 →
+                  云仿真验收
                 </Link>
               )}
             </div>
@@ -686,15 +668,13 @@ export default function DevContainerPanel() {
 
       <div className="panel">
         <div className="panel-head">
-          <span>我的云端开发容器 ({containers.length})</span>
+          <span>我的开发容器 ({containers.length})</span>
         </div>
         <div className="panel-body">
           {loading ? (
-            <p className="prepare-note">正在读取开发容器…</p>
+            <p className="prepare-note">加载中…</p>
           ) : containers.length === 0 ? (
-            <p className="prepare-note">
-              暂无开发容器
-            </p>
+            <p className="prepare-note">暂无开发容器</p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {containers.map((c) => {
@@ -801,7 +781,7 @@ export default function DevContainerPanel() {
                             style={{ fontSize: 10.5 }}
                           >
                             <span className="dot" />
-                            {c.latest_revision.sim_verified ? "② sim 仿真通过" : "② 待云仿真验收"}
+                            {c.latest_revision.sim_verified ? "② sim 通过" : "② 待云仿真"}
                           </span>
                           <span className="mono" style={{ color: "var(--muted)" }}>
                             code:{c.latest_revision.code_sha256.slice(0, 8)} · model:{c.latest_revision.model_version} · scene:{c.latest_revision.scene_version}
@@ -812,7 +792,7 @@ export default function DevContainerPanel() {
                               style={{ height: 24, fontSize: 11, marginLeft: "auto" }}
                               href={`/m/workspace?route=real&dev_rev=${encodeURIComponent(c.latest_revision.id)}`}
                             >
-                              前往真机选工位 →
+                              真机选工位
                             </Link>
                           ) : c.latest_revision.check_passed && c.latest_revision.sim_session_id ? (
                             <Link
@@ -820,7 +800,7 @@ export default function DevContainerPanel() {
                               style={{ height: 24, fontSize: 11, marginLeft: "auto" }}
                               href={`/m/workspace?route=sim&dev_rev=${encodeURIComponent(c.latest_revision.id)}&session=${encodeURIComponent(c.latest_revision.sim_session_id)}`}
                             >
-                              进入云仿真验收 →
+                              云仿真验收
                             </Link>
                           ) : null}
                         </div>
@@ -843,7 +823,7 @@ export default function DevContainerPanel() {
                             disabled={isBusy}
                             onClick={() => void handleStop(c.id)}
                           >
-                            休眠（保留磁盘）
+                            休眠
                           </button>
                         </>
                       ) : (
@@ -853,7 +833,7 @@ export default function DevContainerPanel() {
                           disabled={isBusy || atUserRunningLimit || atGlobalLimit}
                           onClick={() => void handleResume(c.id)}
                         >
-                          唤醒容器
+                          唤醒
                         </button>
                       )}
                       <button

@@ -3,6 +3,7 @@ export type ModuleId =
   | "workspace"
   | "assets"
   | "stations"
+  | "logs"
   | "guide"
   | "settings";
 
@@ -17,6 +18,7 @@ export const MODULES: PlatformModule[] = [
   { id: "workspace", label: "云端实验室", href: "/m/workspace" },
   { id: "assets", label: "资产与策略", href: "/m/assets" },
   { id: "stations", label: "工位调度", href: "/m/stations" },
+  { id: "logs", label: "控制日志", href: "/m/logs" },
 ];
 
 export const SYSTEM_MODULES: PlatformModule[] = [

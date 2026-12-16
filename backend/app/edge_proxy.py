@@ -7,6 +7,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 import websockets
 
 from .config import settings
+from .control_trace import ControlTraceWriter
 from .models import SessionStatus
 from .resource_manager import ActiveWsSession, resource_manager
 
@@ -36,14 +37,24 @@ async def proxy_control_ws(
     if ws_session.kind == "sim":
         resource_manager.mark_sim_session_status(session_id, SessionStatus.LIVE)
 
+    trace = ControlTraceWriter(
+        session_id,
+        kind=ws_session.kind,
+        upstream_url=upstream_url,
+        dev_revision_id=ws_session.dev_revision_id,
+    )
+    close_reason = "closed"
+
     try:
         async with websockets.connect(upstream_url, max_size=262144, proxy=None) as edge_ws:
             sent_at: dict[int, float] = {}
 
             async def browser_to_b() -> None:
+                nonlocal close_reason
                 try:
                     while True:
                         text = await browser_ws.receive_text()
+                        parsed_msg = None
                         try:
                             msg = json.loads(text)
                             if isinstance(msg, dict) and msg.get("type") == "heartbeat" and isinstance(msg.get("seq"), int):
@@ -63,13 +74,21 @@ async def proxy_control_ws(
                                     mutated = True
                                 if mutated:
                                     text = json.dumps(msg)
+                            if isinstance(msg, dict):
+                                parsed_msg = msg
                         except json.JSONDecodeError:
                             pass
+                        if parsed_msg is not None:
+                            trace.record_a_tx(parsed_msg)
                         await edge_ws.send(text)
                 except WebSocketDisconnect:
+                    close_reason = "browser_disconnect"
+                    trace.write("browser_disconnect", kind=ws_session.kind)
                     if ws_session.kind == "sim":
+                        stop_msg = {"type": "stop", "session_id": session_id}
+                        trace.record_a_tx(stop_msg)
                         try:
-                            await edge_ws.send(json.dumps({"type": "stop", "session_id": session_id}))
+                            await edge_ws.send(json.dumps(stop_msg))
                         except Exception:
                             pass
 
@@ -86,6 +105,13 @@ async def proxy_control_ws(
                                     if start is not None:
                                         msg["a_b_rtt_ms"] = round((time.monotonic() - start) * 1000, 1)
                                         raw = json.dumps(msg)
+                            elif '"type":"state"' not in raw and '"type": "state"' not in raw and '"type":"log"' not in raw and '"type": "log"' not in raw:
+                                try:
+                                    rx_msg = json.loads(raw)
+                                    if isinstance(rx_msg, dict):
+                                        trace.record_a_rx(rx_msg)
+                                except Exception:
+                                    pass
                             await browser_ws.send_text(raw)
                 except Exception:
                     pass
@@ -102,6 +128,8 @@ async def proxy_control_ws(
                 if not t.cancelled() and t.exception():
                     logger.warning("control proxy task error: %s", t.exception())
     except Exception as exc:
+        close_reason = f"upstream_error: {exc}"
+        trace.write("upstream_error", detail=str(exc))
         logger.warning("Failed to connect upstream B control (%s): %s", upstream_url, exc)
         if ws_session.kind == "sim":
             resource_manager.mark_sim_session_status(session_id, SessionStatus.ERROR)
@@ -120,6 +148,7 @@ async def proxy_control_ws(
         except Exception:
             pass
     finally:
+        trace.close(close_reason)
         if ws_session.kind == "sim":
             resource_manager.end_sim_session(session_id)
         else:
