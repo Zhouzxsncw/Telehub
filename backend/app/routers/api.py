@@ -138,7 +138,7 @@ def _build_station_payload(
             "projection": "rect",
             "width": 1920 if whep_url else 640,
             "height": 1080 if whep_url else 480,
-            "fps": 30 if whep_url else 10,
+            "fps": 30 if whep_url else 15,
             "alwaysOn": True,
         },
         "robot": {

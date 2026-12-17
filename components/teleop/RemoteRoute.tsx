@@ -20,7 +20,6 @@ import { startCmdLoop } from "@/lib/teleop/loop";
 import { teleop, useTeleop } from "@/lib/teleop/store";
 import { RemoteTransport } from "@/lib/teleop/transport/remote";
 import EventLog from "./EventLog";
-import FsmBar from "./FsmBar";
 import LinkBar from "./LinkBar";
 import LocoPanel from "./LocoPanel";
 import MediaView from "./MediaView";
@@ -971,9 +970,10 @@ export default function RemoteRoute({
         </div>
 
         <aside className="teleop-aside">
-          <VlaControlPanel readOnly={effectiveReadOnly} devSlots={devRevision?.slots} />
+          {!devRevision && !initialDevRevisionId && (
+            <VlaControlPanel readOnly={effectiveReadOnly} />
+          )}
           <LocoPanel readOnly={effectiveReadOnly} />
-          <FsmBar readOnly={effectiveReadOnly} />
           <TelemetryPanel />
           <SessionPanel readOnly={effectiveReadOnly} onEnd={() => void endSession()} />
         </aside>

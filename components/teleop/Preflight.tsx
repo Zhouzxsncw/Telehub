@@ -24,11 +24,9 @@ export default function Preflight({
   const rtt = store.links.browser_a.rttMs;
   const rttOk = rtt === null ? store.links.browser_a.health === "ok" : rtt < 150;
   const mediaOk = !isReal || (store.media.ego.status === "live" && store.media.panorama.status === "live");
-  const fsm = store.state?.loco.fsm;
-  const fsmOk = !fsm || fsm === "damp" || fsm === "stand";
   const hwOk = !store.state?.robot?.hardwareEstop;
 
-  const allOk = padOk && rttOk && mediaOk && fsmOk && hwOk && estopTested && (!isReal || sceneSafe);
+  const allOk = padOk && rttOk && mediaOk && hwOk && estopTested && (!isReal || sceneSafe);
 
   const runEstopTest = async () => {
     setTestingEstop(true);
@@ -94,13 +92,11 @@ export default function Preflight({
             </div>
           )}
 
-          <div className={`pf-item${fsmOk && hwOk ? " ok" : ""}`}>
-            <span>{fsmOk && hwOk ? "✓" : "○"}</span>
+          <div className={`pf-item${hwOk ? " ok" : ""}`}>
+            <span>{hwOk ? "✓" : "○"}</span>
             <div>
-              <b>机器人状态与硬件急停</b>
-              <p>
-                FSM: {fsm ?? "等待中"} · 硬件急停：{hwOk ? "正常" : "已触发"}
-              </p>
+              <b>硬件急停</b>
+              <p>{hwOk ? "正常" : "已触发"}</p>
             </div>
           </div>
 

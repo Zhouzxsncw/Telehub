@@ -32,17 +32,17 @@ export default function TelemetryPanel() {
         {!s ? (
           <div className="state-pill pending">
             <span className="dot" />
-            等待状态回传
+            等待状态
           </div>
         ) : (
           <div className="kv">
-            <span>姿态 roll / pitch</span>
+            <span>roll / pitch</span>
             <b className={`mono${attWarn ? " pick-warn" : ""}`}>
               {deg(s.safety.attitude.roll)} / {deg(s.safety.attitude.pitch)}
             </b>
-            <span>姿态阈值</span>
+            <span>阈值</span>
             <b className="mono">±{deg(s.safety.attitude.limit)}</b>
-            <span>底盘位姿 (x,y,yaw)</span>
+            <span>x, y, yaw</span>
             <b className="mono" style={{ fontSize: 10.5 }}>
               {s.base.pos[0].toFixed(2)}, {s.base.pos[1].toFixed(2)}, {deg(s.base.rpy[2])}
             </b>
@@ -50,15 +50,15 @@ export default function TelemetryPanel() {
             <b className="mono">
               {s.robot ? `${Math.round(s.robot.battery * 100)}% · ${s.robot.tempMaxC}°C` : "—"}
             </b>
-            <span>硬件急停</span>
+            <span>急停</span>
             <b className={s.robot?.hardwareEstop ? "pick-warn" : "pick-ok"}>
               {s.robot?.hardwareEstop ? "已触发" : "正常"}
             </b>
-            <span>指令频率</span>
+            <span>频率</span>
             <b className="mono accent">{store.cmd.hz} Hz</b>
             {(s.phase || store.phase) && (
               <>
-                <span>控制阶段</span>
+                <span>阶段</span>
                 <b className="mono">{s.phase ?? store.phase}</b>
               </>
             )}
@@ -67,7 +67,7 @@ export default function TelemetryPanel() {
                 typeof s.tele.rej === "number" ||
                 typeof s.tele.age_ms === "number") && (
                 <>
-                  <span>跟踪误差 / 拒单</span>
+                  <span>误差 / 拒单</span>
                   <b
                     className={`mono${
                       (typeof s.tele.track_err === "number" && s.tele.track_err > 0.25) ||

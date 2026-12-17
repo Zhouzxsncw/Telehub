@@ -8,8 +8,8 @@ import RemoteRoute from "./RemoteRoute";
 import RoutePicker, { type RouteChoice } from "./RoutePicker";
 
 const ROUTE_TITLES: Record<RouteChoice, string> = {
-  sim: "云仿真 · B 端 headless MuJoCo（经 A 中继，支持 SONIC / VLA 验证）",
-  real: "真机评测与遥操 · Unitree G1 + Dex3-1（经 A→B→C）",
+  sim: "云仿真",
+  real: "真机评测",
 };
 
 export default function TeleopWorkspace({ role = "operator" }: { role?: Role }) {
@@ -54,7 +54,7 @@ export default function TeleopWorkspace({ role = "operator" }: { role?: Role }) 
   return (
     <div className="page page-fill">
       <div className="page-head">
-        <h1>云端实验室 (Workspace)</h1>
+        <h1>云端实验室</h1>
         {route && <p>{ROUTE_TITLES[route]}</p>}
         <div className="sp">
           {route && (

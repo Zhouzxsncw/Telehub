@@ -20,7 +20,6 @@ export default function LinkBar() {
 
   const baRtt = store.links.browser_a.rttMs;
   const bcRtt = store.state?.links.b_c?.rttMs;
-  const fsm = store.state?.loco.fsm ?? "—";
 
   if (backend === "wasm") {
     return (
@@ -37,9 +36,6 @@ export default function LinkBar() {
           浏览器 (MuJoCo WASM)
         </span>
         <span className="sp" />
-        <span className="chip">
-          FSM <b className="mono">{fsm}</b>
-        </span>
         <span className="chip">
           <b className="mono">{store.cmd.hz}</b> Hz
         </span>
@@ -79,9 +75,6 @@ export default function LinkBar() {
       )}
 
       <span className="sp" />
-      <span className="chip">
-        FSM <b className="mono">{fsm}</b>
-      </span>
       <span className="chip">
         控制 <b className="mono">{store.cmd.latencyMs != null ? `${store.cmd.latencyMs}ms` : "—"}</b>
       </span>

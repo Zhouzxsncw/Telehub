@@ -28,7 +28,6 @@ export default function Hud({
 
   const deadman = !!store.intent?.deadman;
   const speedIdx = store.intent?.speedLevel ?? 1;
-  const fsm = store.state?.loco.fsm ?? "—";
   const sonicMode = store.intent?.mode ?? 0;
   const estopped =
     store.estop.state === "latched" ||
@@ -69,9 +68,7 @@ export default function Hud({
               上肢回放中 ({store.motion.clipId}) · 行走互锁
             </span>
           )}
-          <span className="hud-pill mono">
-            mode {sonicMode} · {fsm}
-          </span>
+          <span className="hud-pill mono">mode {sonicMode}</span>
           <span className="hud-pill">档位 {SPEED_LABELS[speedIdx]}</span>
           {backendLabel && <span className="hud-pill mono">{backendLabel}</span>}
         </div>

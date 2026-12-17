@@ -30,14 +30,47 @@ async def color_device() -> str:
     raise RuntimeError("L515 RGB device unavailable")
 
 
+async def _pick_video_size(device: str) -> str:
+    """Prefer 1280x720 when exposed by L515, else fall back cleanly."""
+    try:
+        probe = await asyncio.create_subprocess_exec(
+            "v4l2-ctl", "-d", device, "--list-formats-ext",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(probe.communicate(), 3)
+        text = out.decode("utf-8", errors="ignore")
+        for candidate in ("1280x720", "960x540", "640x480"):
+            if f"Discrete {candidate}" in text:
+                return candidate
+    except Exception:
+        pass
+    return "640x480"
+
+
+async def _apply_isp_tuning(device: str) -> None:
+    """Best-effort sharpness/contrast boost for clearer remote third-person view."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "v4l2-ctl", "-d", device,
+            "--set-ctrl=sharpness=85,contrast=58,brightness=12",
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(proc.communicate(), 2)
+    except Exception:
+        pass
+
+
 async def capture(viewers: set) -> None:
     proc = None
     try:
         device = await color_device()
+        video_size = await _pick_video_size(device)
+        await _apply_isp_tuning(device)
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "v4l2",
-            "-video_size", "640x480", "-i", device, "-an", "-vf", "fps=10",
-            "-c:v", "mjpeg", "-threads", "1", "-q:v", "5", "-f", "mpjpeg", "pipe:1",
+            "-input_format", "yuyv422", "-framerate", "15", "-video_size", video_size,
+            "-i", device, "-an", "-vf", "fps=15",
+            "-c:v", "mjpeg", "-threads", "1", "-q:v", "2", "-f", "mpjpeg", "pipe:1",
             stdout=asyncio.subprocess.PIPE,
         )
         while viewers:

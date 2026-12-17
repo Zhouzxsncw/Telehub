@@ -100,4 +100,7 @@ async def ws_panorama(websocket: WebSocket, station_id: str) -> None:
     except WebSocketDisconnect:
         pass
     except (OSError, EOFError, ValueError, RuntimeError, asyncio.TimeoutError):
-        await websocket.close(code=1011, reason="L515 color camera unavailable")
+        try:
+            await websocket.close(code=1011, reason="L515 color camera unavailable")
+        except Exception:
+            pass

@@ -90,19 +90,19 @@ export default function SessionPanel({
           </b>
           <span>状态</span>
           <b className="mono">{store.session.state}</b>
-          <span>已用时长</span>
+          <span>时长</span>
           <b className="mono">{startedAt ? fmt(elapsed) : "—"}</b>
           <span>控制权</span>
           <b>{store.control.you ? "已持有" : store.control.holder ?? "未持有"}</b>
           {isCloudSim && (
             <>
-              <span>仿真挂绳</span>
+              <span>挂绳</span>
               <b className={harnessEnabled ? "pick-warn" : "pick-ok"}>
                 {harnessEnabled === null
                   ? "未知"
                   : harnessEnabled
-                    ? "挂住（吊在原地）"
-                    : "已放绳（可行走）"}
+                    ? "挂住"
+                    : "已放绳"}
                 {store.harness.pelvisZ != null ? ` · z=${store.harness.pelvisZ.toFixed(2)}m` : ""}
               </b>
             </>
@@ -117,7 +117,7 @@ export default function SessionPanel({
                 className="btn danger block"
                 onClick={resetBridgeEstop}
               >
-                人工复位桥急停 (reset_estop)
+                复位桥急停
               </button>
             )}
             {store.waitConfirm && !readOnly && (
@@ -126,7 +126,7 @@ export default function SessionPanel({
                 className="btn primary block"
                 onClick={confirmRamp}
               >
-                现场确认无误 · 进入 RL (ramp_confirm)
+                确认进入 RL
               </button>
             )}
             {isCloudSim && !readOnly && (
@@ -136,12 +136,12 @@ export default function SessionPanel({
                 disabled={!store.policyLive || store.estop.state !== "normal"}
                 onClick={toggleHarness}
               >
-                {harnessEnabled !== false ? "放绳（允许自由行走）" : "挂绳（原地吊住）"}
+                {harnessEnabled !== false ? "放绳" : "挂绳"}
               </button>
             )}
             {canResetSim && (
               <button type="button" className="btn block" onClick={resetSim}>
-                复位仿真位姿 (reset)
+                复位仿真
               </button>
             )}
 
@@ -152,10 +152,10 @@ export default function SessionPanel({
               onClick={toggleControl}
             >
               {readOnly
-                ? "只读角色 (viewer)"
+                ? "只读"
                 : store.control.you
-                  ? "释放控制权"
-                  : "申请控制权"}
+                  ? "释放控制"
+                  : "申请控制"}
             </button>
 
             {onEnd &&
@@ -179,7 +179,7 @@ export default function SessionPanel({
                       onEnd();
                     }}
                   >
-                    确认正常结束
+                    确认结束
                   </button>
                 </div>
               ) : (
@@ -188,7 +188,7 @@ export default function SessionPanel({
                   className="btn danger block"
                   onClick={() => setConfirmEnd(true)}
                 >
-                  正常结束会话 (stop)
+                  结束会话
                 </button>
               ))}
           </div>

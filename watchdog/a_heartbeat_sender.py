@@ -149,7 +149,7 @@ class AHeartbeatSender:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://10.151.43.97:5561/heartbeat")
+    ap.add_argument("--url", default="http://192.168.50.248:5561/heartbeat")
     ap.add_argument("--interval-ms", type=int, default=20)
     ap.add_argument("--timeout-ms", type=int, default=80)
     ap.add_argument("--fail-log-threshold", type=int, default=3)
