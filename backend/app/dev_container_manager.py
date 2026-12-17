@@ -3,7 +3,7 @@ TeleHub v2.1+ 云端开发容器（Dev Container）生命周期、单网关鉴�
 - 方案 B：B 端单网关 (:8770) 按 /dev-env/<container_id>/* 路由至 telehub-dev-net 内部容器 :8080
 - 鉴权：A 端反代 / Nginx auth_request 注入 X-TeleHub-Dev-Token，B 端网关校验通过后转发（容器内 --auth none）
 - 限流：单用户 1 运行 / 2 总数，B 节点全局 3 运行；默认 CPU-only；单卷 100 GB 监控
-- 回收：30 分钟空闲自动休眠 (dev_stop) + 7 天僵尸自动销毁 (dev_destroy) + 5 分钟 dev_list 孤儿对账
+- 回收：30 分钟空闲自动休眠 (dev_stop) + 7 天僵尸自动销毁 (dev_destroy) + 5 分钟 dev_list 孤儿对账（仅告警不自动销毁）
 """
 
 from __future__ import annotations
@@ -294,7 +294,7 @@ class DevContainerManager:
         return {"auto_stopped": len(to_stop), "auto_destroyed": len(to_destroy)}
 
     async def reconcile_with_edge_b(self, edge_b_host: Optional[str] = None) -> dict[str, int]:
-        """5 分钟及启动时执行 dev_list 孤儿容器对账与磁盘占用同步。"""
+        """5 分钟及启动时执行 dev_list 孤儿容器对账（仅告警不自动销毁）与磁盘占用同步。"""
         host = edge_b_host or settings.edge_b_host
         try:
             data = await _send_b_dev_rpc(
@@ -374,28 +374,18 @@ class DevContainerManager:
 
             db.commit()
 
-        # 3. Actively reap orphans on B
+        # 3. Warn only on orphan containers (never auto-destroy to prevent data loss across A/B migrations)
         for cid in orphans:
-            station_logger.warning("dev_reconcile event=reap_orphan container_id=%s host=%s", cid, host)
-            try:
-                await _send_b_dev_rpc(
-                    host,
-                    settings.edge_b_port,
-                    {"type": "dev_destroy", "container_id": cid},
-                    expect_events=("dev_destroyed", "dev_stopped"),
-                    timeout_s=15.0,
-                )
-            except Exception:
-                pass
-            with SessionLocal() as db:
-                row = db.get(DevContainer, cid)
-                if row is not None and row.status == DevContainerStatus.DELETING:
-                    row.status = DevContainerStatus.DELETED
-                    row.access_token = None
-                    db.commit()
+            station_logger.warning(
+                "dev_reconcile event=orphan_detected action=warn_only container_id=%s host=%s "
+                "(skipped automatic dev_destroy; clean up manually if confirmed unwanted)",
+                cid,
+                host,
+            )
 
         return {
-            "orphans_destroyed": len(orphans),
+            "orphans_detected": len(orphans),
+            "orphans_destroyed": 0,
             "status_fixed": status_fixed,
             "synced": synced,
         }
