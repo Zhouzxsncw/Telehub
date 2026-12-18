@@ -1,0 +1,33 @@
+[WBC] 真实 G1 + ONNX：/tmp/my_local_wbc
+  PASS  资产存在 /home/zzx/TeleHub/public/g1-scene/g1-7520214420313a48.zip
+  PASS  资产存在 /tmp/my_local_wbc/policy.onnx
+  PASS  资产存在 /tmp/my_local_wbc/deploy.yaml
+  PASS  资产存在 /home/zzx/TeleHub/sdk/local_sandbox/wbc.yaml
+  服务命令: /home/zzx/miniconda3/envs/gear_sonic_inference/bin/python /home/zzx/TeleHub/sdk/local_sandbox/telehub_server.py --origin http://10.151.43.59:3000 --port 15564 --scene /home/zzx/TeleHub/public/g1-scene/g1-7520214420313a48.zip --wbc /tmp/my_local_wbc --bindings /home/zzx/TeleHub/sdk/local_sandbox/wbc.yaml
+  服务日志: docs/测试日志/2026-12-18/telehub_e2e_wbc_15564.log
+  ... WBC 加载: 等待服务监听 127.0.0.1:15564（剩余 89s）
+  PASS  manifest.upload=true
+  PASS  manifest 键位来自 wbc.yaml — ['KeyA', 'KeyD', 'KeyP', 'KeyR', 'KeyS', 'KeyW', 'KeyX']
+  PASS  真实 WBC 模型已加载 — G1 · WBC
+  PASS  初始状态为暂停
+  PASS  manifest 有相机视图 — ['本地相机', 'head_camera']
+  PASS  存在 head_camera 视图
+  PASS  相机 main 返回 JPEG — status=200 type=image/jpeg
+  PASS  相机 main JPEG 头正确
+  PASS  相机 main 分辨率达标 — 1280x720
+  PASS  相机 cam0 返回 JPEG — status=200 type=image/jpeg
+  PASS  相机 cam0 JPEG 头正确
+  PASS  相机 cam0 分辨率达标 — 1280x720
+  PASS  manifest 含 freeCamera 默认值 — {'lookat': [0.0, 0.0, 0.5], 'distance': 3.0, 'azimuth': -130.0, 'elevation': -20.0}
+  PASS  本地相机自由视角参数可用
+  PASS  自由视角参数改变渲染画面
+  PASS  三维几何接口返回 200
+  PASS  三维几何含 geoms/nq — geoms=98 nq=50
+  PASS  三维帧 transforms 长度匹配 geoms — 4704B / 98 geoms
+  PASS  三维帧 qpos 长度等于 nq
+  PASS  P 启动策略
+  PASS  ONNX 推理产出耗时 — 0.36 ms / steps=8
+  PASS  按住 W 前进时步数持续增长 — 8 -> 18
+  PASS  X 暂停
+  PASS  服务端无错误消息 — []
+[WBC] 全部通过

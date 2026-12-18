@@ -22,3 +22,11 @@ public/assets/g1/*.mjb
 
 # Local GPU VLA model checkpoints (multi-GB)
 checkpoint/
+
+# Local sandbox model/asset bundles & runtime artifacts
+/3pkg_dev_live/
+/3pkg_dev_live.tar.gz
+/room_vla_byos_scene.tar.gz
+/*.zip
+/backend/*.db
+/watchdog/backup_*/

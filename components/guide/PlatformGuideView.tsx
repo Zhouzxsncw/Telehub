@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { artifactsApi } from "@/lib/api/artifacts";
 import { devContainersApi } from "@/lib/api/devContainers";
 
-type SpecId = "local-policy" | "local-scene" | "cloud-policy" | "cloud-scene";
+import { sandboxGuide } from "@/lib/sim/sandboxGuide";
+
+type SpecId = "local-service" | "local-policy" | "local-scene" | "cloud-policy" | "cloud-scene";
 
 interface AdapterSpec {
   id: SpecId;
@@ -21,8 +23,18 @@ interface AdapterSpec {
 
 const ADAPTER_SPECS: AdapterSpec[] = [
   {
+    id: "local-service",
+    shortTitle: "本地服务 · 通用接口",
+    targetPage: "本地沙盒 (/m/sandbox)",
+    targetHref: "/m/sandbox",
+    uploadFormat: "WebSocket + HTTP · v1",
+    weightSupport: "本地运行 WBC、VLA 及自定义策略",
+    filename: "telehub_sandbox_v1.md",
+    aiDoc: sandboxGuide,
+  },
+  {
     id: "local-policy",
-    shortTitle: "① 本地沙盒 · WBC 策略包",
+    shortTitle: "① 浏览器离线 · WBC 策略包",
     targetPage: "本地沙盒 (/m/sandbox)",
     targetHref: "/m/sandbox",
     uploadFormat: ".onnx 或 .zip / .tar.gz（≤ 50 MiB）",
@@ -87,7 +99,7 @@ obs_order:
   },
   {
     id: "local-scene",
-    shortTitle: "② 本地沙盒 · 场景 / 机器人包",
+    shortTitle: "② 浏览器离线 · 场景 / 机器人包",
     targetPage: "本地沙盒 / 本地资产库",
     targetHref: "/m/sandbox",
     uploadFormat: ".zip / .mjz / .tar.gz / .tgz / .xml（≤ 50 MiB）",
@@ -258,6 +270,7 @@ function downloadMarkdown(filename: string, content: string) {
 }
 
 function resolveInitialSpec(tabParam: string | null): SpecId {
+  if (tabParam === "local-service") return "local-service";
   if (tabParam === "local-policy" || tabParam === "local-wasm") return "local-policy";
   if (tabParam === "local-scene") return "local-scene";
   if (tabParam === "cloud-policy") return "cloud-policy";
@@ -266,6 +279,8 @@ function resolveInitialSpec(tabParam: string | null): SpecId {
 }
 
 export default function PlatformGuideView() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const searchParams = useSearchParams();
   const router = useRouter();
   const activeId = resolveInitialSpec(searchParams.get("tab"));
@@ -337,28 +352,28 @@ export default function PlatformGuideView() {
             {copiedKey === "all" ? "已复制 ✓" : "复制全部"}
           </button>
           <a
-            href={devContainersApi.aiAdapterPromptDownloadUrl()}
+            href={mounted ? devContainersApi.aiAdapterPromptDownloadUrl() : undefined}
             download="云端开发容器_AI代码适配提示词.md"
             className="btn primary"
           >
             下载 AI 适配提示词 (.md)
           </a>
           <a
-            href={artifactsApi.sdkDownloadUrl()}
+            href={mounted ? artifactsApi.sdkDownloadUrl() : undefined}
             download="tongrobot_vla_sdk.py"
             className="btn"
           >
             下载 SDK 模板
           </a>
           <a
-            href={devContainersApi.telehubCliDownloadUrl()}
+            href={mounted ? devContainersApi.telehubCliDownloadUrl() : undefined}
             download="telehub_cli.py"
             className="btn"
           >
             下载 telehub CLI
           </a>
           <a
-            href={devContainersApi.startHereDownloadUrl()}
+            href={mounted ? devContainersApi.startHereDownloadUrl() : undefined}
             download="START_HERE.md"
             className="btn"
           >
@@ -489,7 +504,7 @@ export default function PlatformGuideView() {
                   color: "var(--info)",
                 }}
               >
-                上传位置：{activeSpec.targetPage}
+                适用页面 · {activeSpec.targetPage}
               </span>
             </div>
             <div style={{ fontSize: 12, color: "var(--text-2)" }}>
@@ -513,8 +528,9 @@ export default function PlatformGuideView() {
             >
               下载 .md
             </button>
+            {activeSpec.id === "local-service" && <a className="btn" download href="/api/sandbox-sdk">下载 Python 示例</a>}
             <Link href={activeSpec.targetHref} className="btn">
-              去上传 →
+              {activeSpec.id === "local-service" ? "去连接 →" : "去上传 →"}
             </Link>
           </div>
         </div>

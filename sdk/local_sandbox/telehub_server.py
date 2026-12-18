@@ -1,0 +1,298 @@
+"""Run with python telehub_server.py --help. Only connect trusted local clients."""
+import argparse
+import asyncio
+import os
+import secrets
+import time
+from pathlib import Path
+
+import yaml
+from aiohttp import web
+
+if not os.environ.get("DISPLAY"):
+    os.environ.setdefault("MUJOCO_GL", "egl")
+from scene import MB, Scene, load_package, mj
+from policies import DualVLA, WBC
+
+HERE = Path(__file__).resolve().parent
+API = "/sandbox/v1"
+
+
+def load_bindings(file):
+    cfg = yaml.safe_load(file.read_text())
+    items = cfg.get("bindings", cfg.get("keymap"))
+    if isinstance(items, dict):
+        items = [dict(code=k, **(v if isinstance(v, dict) else dict(label=v, action=v))) for k, v in items.items()]
+    if not items:
+        raise ValueError("没有 bindings/keymap，请通过 --bindings 指定本地键位表")
+    result = []
+    for item in items:
+        b = dict(device="keyboard", trigger="down", modifiers=[]) | item
+        if (not b.get("code") or not b.get("label") or b["device"] not in ("keyboard", "gamepad")
+                or b["trigger"] not in ("down", "up", "hold")):
+            raise ValueError(f"无法识别绑定 {item}")
+        result.append(b)
+    return result
+
+
+class Sandbox:
+    def __init__(self, scene, bindings, policy=None, robot_zip=None):
+        self.robot_zip = robot_zip
+        self.policy = policy
+        self.bindings = bindings
+        self.session = None
+        self.busy = False
+        self.scene = None
+        self.replace(scene)
+
+    def replace(self, scene):
+        if self.policy:
+            self.policy.bind(scene)
+        if self.scene:
+            self.scene.close()
+        self.scene = scene
+        self.cameras = {"main": -1}
+        for i in range(scene.model.ncam):
+            self.cameras[f"cam{i}"] = i
+        self.held = {}
+        self.buttons = set()
+        self.axes = []
+        self.state = dict(type="state", running=False, model=self.policy.name if self.policy else "MuJoCo",
+                          steps=0, ack=0, event="场景就绪")
+        self.changed = True
+
+    def release(self):
+        self.held.clear()
+        self.buttons.clear()
+        self.axes.clear()
+        self.state["running"] = False
+        if isinstance(self.policy, DualVLA):
+            self.policy.epoch += 1
+
+    def manifest(self):
+        return dict(type="manifest", version=1, session=self.session, scene=self.scene.revision[:10],
+                    revision=self.scene.revision, upload=True, gamepad="browser",
+                    views=[dict(id=k, label="本地相机" if i == -1 else self.scene.model.camera(i).name or k,
+                                format="jpeg") for k, i in self.cameras.items()], bindings=self.bindings,
+                    freeCamera=self.scene.free_camera_defaults())
+
+    def apply(self, message):
+        if message["device"] == "gamepad" and "buttons" in message:
+            self.axes = message.get("axes", [])
+            pressed = {f"Button{i}" for i, value in enumerate(message["buttons"]) if value > .5}
+            for code in self.buttons ^ pressed:
+                self.apply(dict(device="gamepad", code=code, phase="down" if code in pressed else "up"))
+            self.buttons = pressed
+            return
+        key = (message["device"], message["code"])
+        down = message["phase"] == "down"
+        if down:
+            if key in self.held or message.get("repeat"):
+                return
+            binding = next((b for b in self.bindings if (b["device"], b["code"]) == key
+                            and set(b["modifiers"]) == set(message.get("modifiers", []))), None)
+            if binding:
+                self.held[key] = binding
+        else:
+            binding = self.held.pop(key, None)
+        if not binding:
+            if down and message["device"] == "keyboard":
+                raise ValueError("键位或修饰键未声明")
+            return
+        action = binding.get("action", binding["code"])
+        self.state["event"] = binding["label"] + (" · 按下" if down else " · 松开")
+        if down != (binding["trigger"] != "up"):
+            return
+        if action == "start":
+            self.state["running"] = True
+        elif action == "stop":
+            self.release()
+        elif action == "reset":
+            self.release()
+            mj.mj_resetData(self.scene.model, self.scene.data)
+            if self.policy:
+                self.policy.bind(self.scene)
+            mj.mj_forward(self.scene.model, self.scene.data)
+        elif action in ("pick", "place") and isinstance(self.policy, DualVLA):
+            self.release()
+            self.policy.slot = action
+            self.state.update(steps=0, inferMs=None, tokens=None)
+            self.changed = True
+        elif action not in ("left", "right", "forward", "back"):
+            raise ValueError(f"请在适配器中实现动作 {action}")
+
+    def tick(self):
+        if isinstance(self.policy, DualVLA):
+            self.state["model"] = "GR00T · " + self.policy.slot
+        if not self.state["running"]:
+            return
+        held = {b.get("action") for b in self.held.values()}
+        m, d = self.scene.model, self.scene.data
+        if isinstance(self.policy, DualVLA):
+            self.policy.step(self.scene, held, self.state)
+            return
+        for _ in range(max(1, min(100, round(.02 / m.opt.timestep)))):
+            if self.policy:
+                self.policy.step(self.scene, held, self.state)
+            else:
+                if m.nv == 1:
+                    d.qvel[0] = -1 if "right" in held else 2 if "left" in held else .5
+                mj.mj_step(m, d)
+
+    async def socket(self, request):
+        ws = web.WebSocketResponse(max_msg_size=65536)
+        await ws.prepare(request)
+        if self.session:
+            await ws.close(code=4009, message=b"busy")
+            return ws
+        self.session = secrets.token_hex(24)
+        try:
+            hello = await ws.receive_json(timeout=5)
+            if hello.get("type") != "hello" or hello.get("version") != 1:
+                await ws.close(code=4002, message=b"version")
+                return ws
+            self.state["ack"] = 0
+            self.changed = True
+            async with asyncio.TaskGroup() as group:
+                pump = group.create_task(self.publish(ws))
+                try:
+                    while not ws.closed:
+                        msg = await ws.receive(timeout=7)
+                        if msg.type != web.WSMsgType.TEXT:
+                            break
+                        data = msg.json()
+                        if data.get("session") != self.session:
+                            continue
+                        kind = data["type"]
+                        if kind == "ping":
+                            await ws.send_json({"type": "pong"})
+                        elif kind == "release_all":
+                            self.release()
+                        elif kind == "input" and data["seq"] > self.state["ack"] and not self.busy:
+                            try:
+                                self.apply(data)
+                                self.state["ack"] = data["seq"]
+                            except (KeyError, ValueError, TypeError) as error:
+                                self.release()
+                                await ws.send_json(dict(type="error", message=str(error)))
+                finally:
+                    pump.cancel()
+        except Exception as error:
+            print("会话已结束", repr(error), flush=True)
+        finally:
+            self.release()
+            self.session = None
+            await ws.close()
+        return ws
+
+    async def publish(self, ws):
+        last_state = 0
+        while not ws.closed:
+            started = time.monotonic()
+            if self.changed:
+                await ws.send_json(self.manifest())
+                self.changed = False
+                last_state = 0
+            try:
+                self.tick()
+            except Exception as error:
+                self.release()
+                await ws.send_json(dict(type="error", message=str(error)))
+            if started - last_state >= .1:
+                await ws.send_json(self.state)
+                last_state = started
+            await ws.send_json(self.scene.frame())
+            await asyncio.sleep(max(.001, .02 - (time.monotonic()-started)))
+
+    async def upload(self, request):
+        if self.busy:
+            raise web.HTTPConflict()
+        self.busy = True
+        self.release()
+        session = self.session
+        try:
+            blob = await request.read()
+            candidate = await asyncio.to_thread(lambda: Scene(load_package(bytes(blob), self.robot_zip)))
+            if session != self.session:
+                raise web.HTTPConflict()
+            ack = self.state["ack"]
+            self.replace(candidate)
+            self.state["ack"] = ack
+            return web.json_response({"scene": candidate.revision})
+        except web.HTTPException:
+            raise
+        except Exception as error:
+            return web.Response(status=400, text=str(error)[:300])
+        finally:
+            self.busy = False
+
+    async def geometry(self, request):
+        if request.match_info["revision"] != self.scene.revision:
+            raise web.HTTPNotFound()
+        return web.Response(body=self.scene.assets, content_type="application/json")
+
+    async def camera(self, request):
+        key = request.match_info["view"]
+        if key not in self.cameras:
+            raise web.HTTPNotFound()
+        camera = self.cameras[key]
+        if camera == -1:
+            return web.Response(body=self.scene.free_jpeg(request.query), content_type="image/jpeg")
+        return web.Response(body=self.scene.jpeg(camera), content_type="image/jpeg")
+
+    def app(self, origins):
+        @web.middleware
+        async def authorize(request, handler):
+            origin = request.headers.get("Origin")
+            if origin not in origins:
+                raise web.HTTPForbidden()
+            if request.method == "OPTIONS":
+                response = web.Response()
+            elif request.path != API + "/ws" and (not self.session or
+                    request.headers.get("Authorization") != "Bearer " + self.session):
+                response = web.Response(status=401)
+            else:
+                try:
+                    response = await handler(request)
+                except web.HTTPException as e:
+                    response = web.Response(status=e.status, text=e.reason)
+            response.headers.update({"Access-Control-Allow-Origin": origin,
+                                     "Access-Control-Allow-Methods": "OPTIONS, GET, POST",
+                                     "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                                     "Access-Control-Allow-Private-Network": "true",
+                                     "Cache-Control": "no-store", "Vary": "Origin"})
+            return response
+
+        app = web.Application(client_max_size=50*MB+1, middlewares=[authorize])
+        app.add_routes([web.get(API+"/ws", self.socket), web.post(API+"/scenes", self.upload),
+                        web.get(API+"/geometry/{revision}", self.geometry), web.get(API+"/views/{view}", self.camera)])
+        return app
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=15560)
+    parser.add_argument("--origin", action="append", help="Exact TeleHub origin, may repeat")
+    parser.add_argument("--bindings", type=Path)
+    parser.add_argument("--scene", type=Path, default=HERE/"demo.xml")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--wbc", type=Path, help="Directory with policy.onnx and deploy.yaml")
+    group.add_argument("--vla", type=Path, help="Trusted 3pkg workspace with code and models")
+    args = parser.parse_args()
+    config = args.bindings or (args.wbc/"deploy.yaml" if args.wbc else HERE/("vla.yaml" if args.vla else "deploy.yaml"))
+    bindings = load_bindings(config)
+    model = (mj.MjModel.from_xml_path(str(args.scene)) if args.scene.suffix == ".xml"
+             else load_package(args.scene.read_bytes()))
+    policy = WBC(args.wbc) if args.wbc else DualVLA(args.vla.resolve()) if args.vla else None
+    robot_zip = None
+    if policy and args.scene.suffix == ".zip":
+        import zipfile
+        with zipfile.ZipFile(args.scene) as archive:
+            if "mujoco/unitree_g1/g1_29dof_with_hand.xml" in archive.namelist():
+                robot_zip = args.scene
+    sandbox = Sandbox(Scene(model), bindings, policy, robot_zip)
+    try:
+        web.run_app(sandbox.app(args.origin or ["http://localhost:3000", "http://127.0.0.1:3000"]),
+                    host="127.0.0.1", port=args.port, access_log=None)
+    finally:
+        sandbox.scene.close()

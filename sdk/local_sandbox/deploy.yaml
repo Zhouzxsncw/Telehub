@@ -1,0 +1,7 @@
+bindings:
+  - {code: KeyP, label: 开始, action: start}
+  - {code: KeyX, label: 停止, action: stop}
+  - {code: KeyR, label: 复位, modifiers: [Shift], action: reset}
+  - {code: KeyA, label: 向左, trigger: hold, action: left}
+  - {code: KeyD, label: 向右, trigger: hold, action: right}
+  - {device: gamepad, code: Button0, label: 手柄启动, action: start}

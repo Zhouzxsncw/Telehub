@@ -29,6 +29,8 @@ import {
 } from "@/lib/wasm-sim/protocol";
 import "./wasm-simulator.css";
 
+export type ViewportFrame = Pick<SimFrame, "transforms" | "pelvisX" | "pelvisY" | "pelvisHeight" | "headingDegrees">;
+
 type SceneData = Extract<SimEvent, { type: "ready" }>;
 
 const armJointLabels = [
@@ -63,17 +65,17 @@ function createPrimitive({ kind, size: [x, y, z] }: VisualGeom): THREE.BufferGeo
   }
 }
 
-function WasmViewport({
+export function WasmViewport({
   scene,
   sceneGeneration,
   robotModel,
   frameRef,
   follow,
 }: {
-  scene: SceneData;
+  scene: Pick<SceneData, "geoms" | "meshes">;
   sceneGeneration: number;
   robotModel: RobotModel;
-  frameRef: RefObject<SimFrame | null>;
+  frameRef: RefObject<ViewportFrame | null>;
   follow: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -116,9 +118,9 @@ function WasmViewport({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0.22, 0, robotModel === "h1" ? 0.95 : 0.56);
-    controls.minDistance = 0.7;
-    controls.maxDistance = 7;
-    controls.maxPolarAngle = Math.PI / 2 - 0.06;
+    controls.minDistance = 0.08;
+    controls.maxDistance = 30;
+    controls.maxPolarAngle = Math.PI;
     controls.enableDamping = true;
     controls.update();
 
@@ -225,7 +227,7 @@ function WasmViewport({
     const renderLoop = () => {
       rafId = window.requestAnimationFrame(renderLoop);
       const t = frameRef.current?.transforms;
-      if (t && t !== lastTransforms) {
+      if (t && t.length === meshes.length * 12 && t !== lastTransforms) {
         lastTransforms = t;
         for (let i = 0; i < meshes.length; i++) {
           const mesh = meshes[i];

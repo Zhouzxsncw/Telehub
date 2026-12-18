@@ -1,0 +1,14 @@
+<mujoco model="TeleHub">
+  <statistic center="0 0 0.35" extent="1.8"/>
+  <worldbody>
+    <light pos="1 -1 3"/>
+    <geom type="plane" size="4 4 0.1" rgba=".68 .75 .84 1"/>
+    <body pos="0 0 .1">
+      <joint type="hinge" axis="0 0 1" damping="0.3"/>
+      <geom type="cylinder" size=".22 .1" rgba=".12 .24 .4 1"/>
+      <geom type="capsule" fromto="0 0 0 0 0 .58" size=".07" rgba=".2 .44 .85 1"/>
+      <geom type="capsule" fromto="0 0 .58 .5 0 .58" size=".065" rgba=".2 .44 .85 1"/>
+      <geom type="sphere" pos=".5 0 .58" size=".095" rgba="1 .48 .09 1"/>
+    </body>
+  </worldbody>
+</mujoco>

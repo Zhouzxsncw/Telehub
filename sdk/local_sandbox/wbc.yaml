@@ -1,0 +1,8 @@
+bindings:
+  - {code: KeyP, label: 运行策略, action: start}
+  - {code: KeyX, label: 暂停, action: stop}
+  - {code: KeyR, label: 复位, action: reset}
+  - {code: KeyW, label: 前进, trigger: hold, action: forward}
+  - {code: KeyS, label: 后退, trigger: hold, action: back}
+  - {code: KeyA, label: 向左, trigger: hold, action: left}
+  - {code: KeyD, label: 向右, trigger: hold, action: right}

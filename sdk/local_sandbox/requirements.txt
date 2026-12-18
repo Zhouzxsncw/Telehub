@@ -1,0 +1,5 @@
+aiohttp>=3.10,<4
+numpy>=1.26
+PyYAML>=6
+mujoco>=3.3,<4
+Pillow>=10

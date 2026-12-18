@@ -16,7 +16,7 @@ export default function TopBar({
   const mod = moduleForPath(pathname);
   const modeBadge =
     mod?.id === "sandbox"
-      ? "本地 WASM 沙盒"
+      ? "本地沙盒"
       : mod?.id === "workspace"
         ? "云端实验室"
         : mod?.id === "stations"

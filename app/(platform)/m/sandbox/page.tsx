@@ -7,7 +7,7 @@ export default function SandboxPage() {
       <div className="page-head">
         <h1>本地沙盒 (Local Sandbox)</h1>
         <div className="sp">
-          <Link className="btn" href="/m/guide?tab=local-policy">
+          <Link className="btn" href="/m/guide?tab=local-service">
             适配契约
           </Link>
           <Link className="btn" href="/dev/gamepad">

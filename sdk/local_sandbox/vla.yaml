@@ -1,0 +1,5 @@
+bindings:
+  - {code: Digit1, label: 抓取, action: pick}
+  - {code: Digit2, label: 放置, action: place}
+  - {code: KeyP, label: 开始推理, action: start}
+  - {code: KeyX, label: 停止推理, action: stop}

@@ -1,0 +1,35 @@
+[VLA] 真实 G1 + GR00T：/home/zzx/TeleHub/3pkg_dev_live
+  PASS  资产存在 public/g1-scene/g1-7520214420313a48.zip
+  PASS  资产存在 3pkg_dev_live/code/manifest.yaml
+  PASS  资产存在 3pkg_dev_live/models
+  PASS  资产存在 sdk/local_sandbox/vla.yaml
+  服务命令: /home/zzx/miniconda3/envs/gear_sonic_inference/bin/python /home/zzx/TeleHub/sdk/local_sandbox/telehub_server.py --origin http://10.151.43.59:3000 --port 15562 --scene /home/zzx/TeleHub/public/g1-scene/g1-7520214420313a48.zip --vla /home/zzx/TeleHub/3pkg_dev_live
+  服务日志: docs/测试日志/2026-12-18/telehub_e2e_vla_15562.log
+  提示：GR00T 双模型权重加载可能需要数十秒到数分钟，请耐心等待。
+  ... GR00T 权重加载: 等待服务监听 127.0.0.1:15562（剩余 899s）
+  ... GR00T 权重加载: 等待服务监听 127.0.0.1:15562（剩余 889s）
+  PASS  manifest 键位来自 vla.yaml — ['Digit1', 'Digit2', 'KeyP', 'KeyX']
+  PASS  真实 GR00T 模型已加载 — GR00T · pick
+  PASS  manifest 有相机视图 — ['本地相机', 'head_camera']
+  PASS  存在 head_camera 视图
+  PASS  相机 main 返回 JPEG — status=200 type=image/jpeg
+  PASS  相机 main JPEG 头正确
+  PASS  相机 main 分辨率达标 — 1280x720
+  PASS  相机 cam0 返回 JPEG — status=200 type=image/jpeg
+  PASS  相机 cam0 JPEG 头正确
+  PASS  相机 cam0 分辨率达标 — 1280x720
+  PASS  manifest 含 freeCamera 默认值 — {'lookat': [0.0, 0.0, 0.5], 'distance': 3.0, 'azimuth': -130.0, 'elevation': -20.0}
+  PASS  本地相机自由视角参数可用
+  PASS  自由视角参数改变渲染画面
+  PASS  三维几何接口返回 200
+  PASS  三维几何含 geoms/nq — geoms=98 nq=50
+  PASS  三维帧 transforms 长度匹配 geoms — 4704B / 98 geoms
+  PASS  三维帧 qpos 长度等于 nq
+  PASS  按 1 切到 pick
+  PASS  Pick 真实推理返回 Token 40 × 64 — steps=1 inferMs=798.3 tokens=[40, 64]
+  PASS  Pick X 暂停
+  PASS  按 2 切到 place 且步数清零
+  PASS  Place 真实推理返回 Token 40 × 64 — steps=2 inferMs=58.2 tokens=[40, 64]
+  PASS  Place X 暂停
+  PASS  服务端无错误消息 — []
+[VLA] 全部通过

@@ -70,7 +70,6 @@ const CAM_PRESETS: Record<CamPresetKey, { label: string; pose: CamPose }> = {
 };
 
 const DEFAULT_CAM: CamPose = { ...CAM_PRESETS.follow_overview.pose };
-const URL_STORAGE_KEY = "telehub_local_gpu_url";
 
 // Polarity verified against gear_sonic/utils/teleop/gamepad/reader.py & controller.py:
 // lx: -1 left .. +1 right | ly: -1 back .. +1 forward | rx: -1 turn-left .. +1 turn-right
@@ -93,17 +92,6 @@ const BUTTON_KEYS: Record<string, string> = {
   " ": "A",
 };
 
-function defaultCtrlUrl(): string {
-  if (typeof window === "undefined") return "http://127.0.0.1:15560";
-  try {
-    const saved = window.localStorage.getItem(URL_STORAGE_KEY);
-    if (saved && saved.trim()) return saved.trim().replace(/\/+$/, "");
-  } catch {
-    // ignore storage errors
-  }
-  const host = window.location.hostname || "127.0.0.1";
-  return `http://${host}:15560`;
-}
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -231,14 +219,16 @@ function stateLabel(state?: string): string {
  * - Zero JS main-thread O(N^2) buffer parsing freeze
  * - Instant AbortController cleanup on unmount / refresh
  */
-function FrameCanvas({
+export function FrameCanvas({
   url,
+  session,
   intervalMs = 50,
   className,
   onReady,
   onResolution,
 }: {
   url: string;
+  session?: string;
   intervalMs?: number;
   className?: string;
   onReady?: (ready: boolean) => void;
@@ -268,7 +258,7 @@ function FrameCanvas({
         const reqUrl = lastFrameId
           ? `${url}${url.includes("?") ? "&" : "?"}since=${encodeURIComponent(lastFrameId)}`
           : url;
-        const res = await fetch(reqUrl, { cache: "no-store", signal: ctrl.signal });
+        const res = await fetch(reqUrl, { headers: session ? { Authorization: "Bearer " + session } : undefined, cache: "no-store", signal: ctrl.signal });
         if (!alive) return;
         if (res.status === 204 || res.status === 304) {
           onReadyRef.current?.(true);
@@ -330,14 +320,14 @@ function FrameCanvas({
       if (timer !== null) window.clearTimeout(timer);
       ctrl?.abort();
     };
-  }, [url, intervalMs]);
+  }, [url, intervalMs, session]);
 
   return <canvas ref={canvasRef} className={className} />;
 }
 
-export default function LocalGpuView() {
-  const [ctrlUrl, setCtrlUrl] = useState<string>("http://127.0.0.1:15560");
-  const [urlDraft, setUrlDraft] = useState<string>("http://127.0.0.1:15560");
+export default function LocalGpuView({ endpoint }: { endpoint: string }) {
+  const ctrlUrl = endpoint;
+  const workspace = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<OrchStatus | null>(null);
   const [streamReady, setStreamReady] = useState(false);
   const [streamRes, setStreamRes] = useState<[number, number] | null>(null);
@@ -360,12 +350,6 @@ export default function LocalGpuView() {
   const padInFlightRef = useRef(false);
   const padQueuedRef = useRef<PadPayload | null>(null);
   const gpHadInputRef = useRef(false);
-
-  useEffect(() => {
-    const init = defaultCtrlUrl();
-    setCtrlUrl(init);
-    setUrlDraft(init);
-  }, []);
 
   const postCmd = useCallback(
     async (body: Record<string, unknown>): Promise<OrchStatus | null> => {
@@ -558,6 +542,7 @@ export default function LocalGpuView() {
       t instanceof HTMLElement && t.matches("input, textarea, select, [contenteditable]");
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!workspace.current?.contains(document.activeElement)) return;
       if (e.ctrlKey || e.metaKey || e.altKey || isEditable(e.target)) return;
       const k = e.key.toLowerCase();
       if (k === "1") {
@@ -618,7 +603,7 @@ export default function LocalGpuView() {
     };
 
     const tick = window.setInterval(() => {
-      const gp = readBrowserGamepad();
+      const gp = document.hasFocus() && workspace.current?.contains(document.activeElement) ? readBrowserGamepad() : null;
       if (gp) {
         setGamepadName((prev) => (prev === gp.name ? prev : gp.name));
       } else {
@@ -655,13 +640,19 @@ export default function LocalGpuView() {
 
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    const onFocusChange = () => {
+      if (!workspace.current?.contains(document.activeElement)) onBlur();
+    };
+    document.addEventListener("focusin", onFocusChange);
     window.addEventListener("blur", onBlur);
     return () => {
       window.clearInterval(tick);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      document.removeEventListener("focusin", onFocusChange);
       window.removeEventListener("blur", onBlur);
-      keysRef.current.clear();
+      onBlur();
+      if (gpHadInputRef.current) enqueuePad({ lx: 0, ly: 0, rx: 0, ry: 0, buttons: {} });
     };
   }, [enqueuePad, sendDiscrete, triggerMode1, triggerMode2, triggerMode3]);
 
@@ -709,16 +700,6 @@ export default function LocalGpuView() {
     setAck(`已切换：${preset.label}`);
   };
 
-  const applyUrl = () => {
-    const clean = urlDraft.trim().replace(/\/+$/, "");
-    if (!clean) return;
-    setCtrlUrl(clean);
-    try {
-      window.localStorage.setItem(URL_STORAGE_KEY, clean);
-    } catch {
-      // ignore storage errors
-    }
-  };
 
   const online = status !== null;
   const sonicRestarting = Boolean(status?.sonic_restarting || status?.start_retrying);
@@ -746,7 +727,8 @@ export default function LocalGpuView() {
   const isFixedCam = camPreset === "fixed_room" || camPreset === "fixed_table";
 
   return (
-    <div className="local-gpu-workspace">
+    <div className="local-gpu-workspace" tabIndex={0} ref={workspace}
+      onPointerDown={() => workspace.current?.focus()}>
       {/* Left: Live 1280x720 HD MuJoCo Camera Viewport + Ego PiP */}
       <div
         className="local-gpu-stage"
@@ -809,11 +791,11 @@ export default function LocalGpuView() {
           />
         ) : (
           <div className="local-gpu-empty">
-            <strong>未连接到本地 GPU 桥接服务</strong>
+            <strong>未连接到本地桥接服务</strong>
             <span>请在本机终端启动 3pkg 仿真 + SONIC + VLA 编排服务：</span>
             <code>bash /home/zzx/telehub-local-gpu/restart_all.sh</code>
             <span style={{ fontSize: 11.5, opacity: 0.78 }}>
-              当前目标：{ctrlUrl}（可在右侧栏修改地址）
+              当前目标：{ctrlUrl}（断开后可修改地址）
             </span>
           </div>
         )}
@@ -1184,23 +1166,10 @@ export default function LocalGpuView() {
             </span>
           </div>
           <p className="local-gpu-keys-hint">
-            <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · <kbd>Q</kbd><kbd>E</kbd> 左/右转 ·{" "}
+            点击画面激活控制 · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · <kbd>Q</kbd><kbd>E</kbd> 左/右转 ·{" "}
             <kbd>1</kbd> 抓取 · <kbd>2</kbd> 放置 · <kbd>3</kbd> SONIC · <kbd>R</kbd> 复位巧克力盒 ·{" "}
             <kbd>H</kbd> 放绳 · <kbd>Esc</kbd> 急停（插上 Xbox 手柄自动直控）
           </p>
-          <div className="local-gpu-url-row">
-            <input
-              value={urlDraft}
-              onChange={(e) => setUrlDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") applyUrl();
-              }}
-              placeholder="http://127.0.0.1:15560"
-            />
-            <button type="button" className="wasm-sim-btn compact" onClick={applyUrl}>
-              重连
-            </button>
-          </div>
         </section>
       </aside>
     </div>
