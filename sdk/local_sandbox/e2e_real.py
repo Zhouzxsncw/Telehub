@@ -16,6 +16,7 @@ import asyncio
 import base64
 import io
 import json
+import math
 import os
 import socket
 import subprocess
@@ -36,6 +37,7 @@ WBC_DIR = ROOT / "public/policies/g1_velocity"
 WBC_BINDINGS = HERE / "wbc.yaml"
 ROOM_TAR = ROOT / "room_vla_byos_scene.tar.gz"
 VLA_DIR = ROOT / "3pkg_dev_live"
+SONIC_DIR = Path(os.environ.get("TELEHUB_SONIC_DIR", "/home/zzx/telehub-local-gpu/wbc/.sonic_deps/models/policy/sonic_v1_1"))
 
 
 class Tee:
@@ -270,12 +272,14 @@ async def verify_render_and_3d(check: Check, client: SandboxClient, http, origin
     check.require(len(frame.get("qpos", [])) == geo["nq"], "三维帧 qpos 长度等于 nq")
 
 
-def start_server(mode, origin, port, extra_env, log_dir, wbc_dir=WBC_DIR):
+def start_server(mode, origin, port, extra_env, log_dir, wbc_dir=WBC_DIR, sonic_dir=SONIC_DIR, spawn=None):
     args = [sys.executable, str(SERVER), "--origin", origin, "--port", str(port)]
     if mode == "wbc":
         args += ["--scene", str(G1_ZIP), "--wbc", str(wbc_dir), "--bindings", str(WBC_BINDINGS)]
     elif mode == "vla":
-        args += ["--scene", str(G1_ZIP), "--vla", str(VLA_DIR)]
+        args += ["--scene", str(G1_ZIP), "--room", str(ROOM_TAR), "--vla", str(VLA_DIR), "--sonic", str(sonic_dir)]
+        if spawn:
+            args += ["--spawn", spawn]
     else:
         raise ValueError(mode)
     env = os.environ.copy()
@@ -385,31 +389,64 @@ async def run_wbc(origin, port, log_dir, skip_room, wbc_dir=WBC_DIR):
         stop_server(proc, log)
 
 
-async def run_vla(origin, port, log_dir, vla_timeout, infer_timeout):
+async def run_vla(origin, port, log_dir, vla_timeout, infer_timeout, sonic_dir=SONIC_DIR):
     check = Check()
-    print(f"[VLA] 真实 G1 + GR00T：{VLA_DIR}", flush=True)
-    for path in (G1_ZIP, VLA_DIR / "code" / "manifest.yaml", VLA_DIR / "models", HERE / "vla.yaml"):
-        check.require(path.exists(), f"资产存在 {path.relative_to(ROOT)}")
+    sonic_dir = Path(sonic_dir).resolve()
+    print(f"[VLA+SONIC] 真实房间 + G1 + GR00T + SONIC：{VLA_DIR}", flush=True)
+    for path in (G1_ZIP, ROOM_TAR, VLA_DIR / "code" / "manifest.yaml", VLA_DIR / "models",
+                 HERE / "vla.yaml", sonic_dir / "model_decoder.onnx", sonic_dir / "model_encoder.onnx"):
+        check.require(path.exists(), f"资产存在 {path}")
     if port_open(port):
         raise RuntimeError(f"端口 {port} 已被占用，先停掉占用进程或改 --vla-port")
-    proc, log, log_path, cmd = start_server("vla", origin, port, {"HF_HUB_OFFLINE": "1"}, log_dir)
+    spawn = "1.20,1.12,90"
+    proc, log, log_path, cmd = start_server(
+        "vla", origin, port, {"HF_HUB_OFFLINE": "1"}, log_dir, sonic_dir=sonic_dir, spawn=spawn
+    )
     print("  服务命令:", " ".join(cmd), flush=True)
     print(f"  服务日志: {log_path}", flush=True)
-    print("  提示：GR00T 双模型权重加载可能需要数十秒到数分钟，请耐心等待。", flush=True)
+    print("  提示：GR00T 双模型 + SONIC 权重加载约 10-60 秒，请耐心等待。", flush=True)
     client = None
     try:
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=300)
         async with aiohttp.ClientSession(timeout=timeout) as http:
-            client = await connect_sandbox(http, origin, port, proc, log_path, vla_timeout, "GR00T 权重加载")
+            client = await connect_sandbox(http, origin, port, proc, log_path, vla_timeout, "GR00T+SONIC 加载")
             codes = {b["code"] for b in client.manifest.get("bindings", [])}
-            check.require({"Digit1", "Digit2", "KeyP", "KeyX"} <= codes,
-                          "manifest 键位来自 vla.yaml", str(sorted(codes)))
-            await client.wait_state(lambda m: "GR00T" in str(m.get("model", "")), timeout=30)
-            check.require("GR00T" in str(client.state.get("model", "")), "真实 GR00T 模型已加载",
+            need = {"Digit1", "Digit2", "KeyP", "KeyX", "KeyR", "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE"}
+            check.require(need <= codes, "manifest 键位含 VLA/行走/复位", str(sorted(codes)))
+            gp = {b["code"] for b in client.manifest.get("bindings", []) if b.get("device") == "gamepad"}
+            check.require({"Button0", "Button1", "Button2", "Button3", "Button8"} <= gp,
+                          "manifest 含实体手柄键位", str(sorted(gp)))
+            labels = [v.get("label") or v["id"] for v in client.manifest.get("views", [])]
+            check.require("head_camera" in labels and "vla_overview_cam" in labels,
+                          "真实 room_vla 相机已加载", str(labels))
+            await client.wait_state(
+                lambda m: "SONIC" in str(m.get("model", "")) and "box" in m and "base" in m, timeout=60
+            )
+            check.require("GR00T" in str(client.state.get("model", "")), "真实 GR00T+SONIC 已加载",
                           str(client.state.get("model")))
             await verify_render_and_3d(check, client, http, origin, port)
+            base0 = list(client.state["base"])
+            box0 = list(client.state["box"])
+            check.require(abs(base0[0] - 1.20) < 0.08 and abs(base0[1] - 1.12) < 0.08 and base0[2] > 0.6,
+                          "SONIC 站立在真实验证位", str(base0))
+            check.require(box0[2] > 0.70, "房间巧克力盒已加载", str(box0))
 
-            # Pick
+            seq = await client.key("KeyS", "down")
+            state = await client.wait_state(
+                lambda m: m.get("base") and math.hypot(m["base"][0] - base0[0], m["base"][1] - base0[1]) >= 0.12,
+                timeout=8, ack_at_least=seq,
+            )
+            await client.key("KeyS", "up")
+            moved = math.hypot(state["base"][0] - base0[0], state["base"][1] - base0[1])
+            check.require(moved >= 0.12, "SONIC 规划器行走（S 后退）", f"位移 {moved:.3f}m, base {base0} -> {state['base']}")
+            seq = await client.tap("KeyR")
+            state = await client.wait_state(
+                lambda m: m.get("steps") == 0 and m.get("tokens") is None and m.get("base")
+                and math.hypot(m["base"][0] - base0[0], m["base"][1] - base0[1]) < 0.06,
+                timeout=25, ack_at_least=seq,
+            )
+            check.require(state.get("base") is not None, "Reset 回到验证位", str(state.get("base")))
+
             seq = await client.tap("Digit1")
             await client.wait_state(
                 lambda m: m.get("steps", 0) == 0 and m.get("tokens") is None and "pick" in str(m.get("model", "")),
@@ -419,18 +456,20 @@ async def run_vla(origin, port, log_dir, vla_timeout, infer_timeout):
             seq = await client.tap("KeyP")
             await client.wait_state(lambda m: m.get("running") is True, timeout=20, ack_at_least=seq)
             state = await client.wait_state(
-                lambda m: m.get("steps", 0) >= 1
-                and m.get("tokens") == [40, 64]
-                and m.get("inferMs") is not None,
+                lambda m: m.get("steps", 0) >= 1 and m.get("tokens") == [40, 64] and m.get("inferMs") is not None,
                 timeout=infer_timeout,
             )
             check.require(state.get("tokens") == [40, 64], "Pick 真实推理返回 Token 40 × 64",
-                          f"steps={state['steps']} inferMs={state.get('inferMs')} tokens={state.get('tokens')}")
+                          f"steps={state['steps']} inferMs={state.get('inferMs')}")
+            state = await client.wait_state(
+                lambda m: m.get("box") and m["box"][2] >= box0[2] + 0.04, timeout=14
+            )
+            check.require(state["box"][2] >= box0[2] + 0.04, "抓取闭环：巧克力盒离桌",
+                          f"box z {box0[2]} -> {state['box'][2]}")
             seq = await client.tap("KeyX")
             await client.wait_state(lambda m: m.get("running") is False, timeout=20, ack_at_least=seq)
             check.require(client.state["running"] is False, "Pick X 暂停")
 
-            # Place
             seq = await client.tap("Digit2")
             await client.wait_state(
                 lambda m: m.get("steps", 0) == 0 and m.get("tokens") is None and "place" in str(m.get("model", "")),
@@ -440,23 +479,37 @@ async def run_vla(origin, port, log_dir, vla_timeout, infer_timeout):
             seq = await client.tap("KeyP")
             await client.wait_state(lambda m: m.get("running") is True, timeout=20, ack_at_least=seq)
             state = await client.wait_state(
-                lambda m: m.get("steps", 0) >= 1
-                and m.get("tokens") == [40, 64]
-                and m.get("inferMs") is not None,
+                lambda m: m.get("steps", 0) >= 1 and m.get("tokens") == [40, 64] and m.get("inferMs") is not None,
                 timeout=infer_timeout,
             )
             check.require(state.get("tokens") == [40, 64], "Place 真实推理返回 Token 40 × 64",
-                          f"steps={state['steps']} inferMs={state.get('inferMs')} tokens={state.get('tokens')}")
+                          f"steps={state['steps']} inferMs={state.get('inferMs')}")
+            state = await client.wait_state(
+                lambda m: m.get("box") and abs(m["box"][2] - box0[2]) <= 0.03
+                and math.hypot(m["box"][0] - box0[0], m["box"][1] - box0[1]) >= 0.05,
+                timeout=18,
+            )
+            disp = math.hypot(state["box"][0] - box0[0], state["box"][1] - box0[1])
+            check.require(abs(state["box"][2] - box0[2]) <= 0.03, "放置闭环：巧克力盒落回桌面",
+                          f"z={state['box'][2]} (基准 {box0[2]})")
+            check.require(disp >= 0.05, "放置闭环：盒子位置变化", f"位移 {disp:.3f}m")
             seq = await client.tap("KeyX")
             await client.wait_state(lambda m: m.get("running") is False, timeout=20, ack_at_least=seq)
             check.require(client.state["running"] is False, "Place X 暂停")
+
+            client.seq += 1
+            await client.send({"type": "input", "session": client.session_id, "seq": client.seq,
+                               "device": "gamepad", "axes": [0.0, 0.0, 0.0, 0.0],
+                               "buttons": [0.0] * 16})
+            await client.wait_state(lambda m: m.get("ack", 0) >= client.seq, timeout=10)
+            check.require(True, "手柄快照输入被服务端确认")
             check.require(not client.errors, "服务端无错误消息", str(client.errors))
             await client.close()
             client = None
-        print("[VLA] 全部通过", flush=True)
+        print("[VLA+SONIC] 全部通过", flush=True)
         return 0
     except Exception as exc:
-        print(f"[VLA] 失败: {exc}", flush=True)
+        print(f"[VLA+SONIC] 失败: {exc}", flush=True)
         print("--- server log tail ---\n" + tail(log_path), flush=True)
         if client:
             try:
@@ -488,7 +541,7 @@ async def main_async(args):
         print(f"[transcript] {transcript}", flush=True)
         sys.stdout = tee
         try:
-            rc |= await run_vla(args.origin, args.vla_port, log_dir, args.vla_timeout, args.infer_timeout)
+            rc |= await run_vla(args.origin, args.vla_port, log_dir, args.vla_timeout, args.infer_timeout, args.sonic_dir)
         finally:
             sys.stdout = tee.stream
             tee.close()
@@ -502,6 +555,7 @@ def main():
     ap.add_argument("--wbc-port", type=int, default=15561)
     ap.add_argument("--wbc-dir", default=str(WBC_DIR), help="WBC 目录（含 policy.onnx 和 deploy.yaml）")
     ap.add_argument("--vla-port", type=int, default=15562)
+    ap.add_argument("--sonic-dir", default=str(SONIC_DIR), help="SONIC v1.1 模型目录")
     ap.add_argument("--vla-timeout", type=float, default=900, help="等待 GR00T 权重加载的秒数")
     ap.add_argument("--infer-timeout", type=float, default=180, help="等待单次 VLA 推理结果的秒数")
     ap.add_argument("--skip-room", action="store_true", help="WBC 不测房间场景上传")

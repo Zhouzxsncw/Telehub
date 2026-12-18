@@ -197,6 +197,13 @@ function Camera({ url, session, format, freeCamera }: {
 
 const modifiers = ["Control", "Alt", "Shift", "Meta"] as const;
 
+const GP_LABELS: Record<string, string> = {
+  Button0: "A", Button1: "B", Button2: "X", Button3: "Y",
+  Button4: "LB", Button5: "RB", Button6: "LT", Button7: "RT",
+  Button8: "View", Button9: "Start", Button10: "L3", Button11: "R3",
+  Button12: "D↑", Button13: "D↓", Button14: "D←", Button15: "D→",
+};
+
 export default function SandboxLive({ endpoint, manifest: m, state, frame, send, setError }: Live) {
   const [choice, setChoice] = useState("");
   const [focused, setFocused] = useState(false);
@@ -318,13 +325,17 @@ export default function SandboxLive({ endpoint, manifest: m, state, frame, send,
         {state.inferMs != null && <span>{state.inferMs} ms</span>}
         {state.steps != null && <span>步数 {state.steps}</span>}
         {state.tokens && <span>Token {state.tokens.join(" × ")}</span>}
+        {state.base && <span className="mono">位置 {state.base.map(v => v.toFixed(2)).join(", ")}</span>}
+        {state.box && <span className="mono">盒子 {state.box.map(v => v.toFixed(3)).join(", ")}</span>}
       </div>
       {m.bindings.length > 0 && <h4>操作按键</h4>}
       {m.bindings.map((b, i) => <button className="sb-key" key={i} disabled={uploading}
         onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); virtual(b, "down"); }}
         onLostPointerCapture={() => virtual(b, "up")}
         onClick={e => { if (e.detail === 0) { virtual(b, "down"); virtual(b, "up"); } }}>
-        <kbd>{[...(b.modifiers ?? []), b.code].join(" + ")}</kbd>
+        <kbd>{b.device === "gamepad"
+          ? `手柄 ${GP_LABELS[b.code] ?? b.code}`
+          : [...(b.modifiers ?? []), b.code].join(" + ")}</kbd>
         <span>{b.label}{b.trigger === "hold" ? " · 按住" : b.trigger === "up" ? " · 松开" : ""}</span>
       </button>)}
       {m.gamepad && <p>{m.gamepad === "host" ? "手柄由本地服务采集" : pad || "浏览器手柄待机"}</p>}

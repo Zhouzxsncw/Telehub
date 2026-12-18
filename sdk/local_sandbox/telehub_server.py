@@ -12,7 +12,7 @@ from aiohttp import web
 if not os.environ.get("DISPLAY"):
     os.environ.setdefault("MUJOCO_GL", "egl")
 from scene import MB, Scene, load_package, mj
-from policies import DualVLA, WBC
+from policies import VlaSonic, WBC
 
 HERE = Path(__file__).resolve().parent
 API = "/sandbox/v1"
@@ -57,6 +57,7 @@ class Sandbox:
         self.held = {}
         self.buttons = set()
         self.axes = []
+        self.axis_actions = set()
         self.state = dict(type="state", running=False, model=self.policy.name if self.policy else "MuJoCo",
                           steps=0, ack=0, event="场景就绪")
         self.changed = True
@@ -64,10 +65,27 @@ class Sandbox:
     def release(self):
         self.held.clear()
         self.buttons.clear()
-        self.axes.clear()
+        self.axes = []
+        self.axis_actions = set()
         self.state["running"] = False
-        if isinstance(self.policy, DualVLA):
-            self.policy.epoch += 1
+
+    def _update_axes(self):
+        def axis(i):
+            return float(self.axes[i]) if i < len(self.axes) else 0.0
+        acts = set()
+        if axis(1) < -0.35:
+            acts.add("forward")
+        elif axis(1) > 0.35:
+            acts.add("back")
+        if axis(0) < -0.35:
+            acts.add("left")
+        elif axis(0) > 0.35:
+            acts.add("right")
+        if axis(2) < -0.35:
+            acts.add("turnLeft")
+        elif axis(2) > 0.35:
+            acts.add("turnRight")
+        self.axis_actions = acts
 
     def manifest(self):
         return dict(type="manifest", version=1, session=self.session, scene=self.scene.revision[:10],
@@ -79,6 +97,7 @@ class Sandbox:
     def apply(self, message):
         if message["device"] == "gamepad" and "buttons" in message:
             self.axes = message.get("axes", [])
+            self._update_axes()
             pressed = {f"Button{i}" for i, value in enumerate(message["buttons"]) if value > .5}
             for code in self.buttons ^ pressed:
                 self.apply(dict(device="gamepad", code=code, phase="down" if code in pressed else "up"))
@@ -113,23 +132,22 @@ class Sandbox:
             if self.policy:
                 self.policy.bind(self.scene)
             mj.mj_forward(self.scene.model, self.scene.data)
-        elif action in ("pick", "place") and isinstance(self.policy, DualVLA):
+            self.state.update(steps=0, inferMs=None, tokens=None)
+        elif action in ("pick", "place") and hasattr(self.policy, "set_slot"):
             self.release()
-            self.policy.slot = action
+            self.policy.set_slot(action)
             self.state.update(steps=0, inferMs=None, tokens=None)
             self.changed = True
-        elif action not in ("left", "right", "forward", "back"):
+        elif action not in ("left", "right", "forward", "back", "turnLeft", "turnRight"):
             raise ValueError(f"请在适配器中实现动作 {action}")
 
     def tick(self):
-        if isinstance(self.policy, DualVLA):
-            self.state["model"] = "GR00T · " + self.policy.slot
-        if not self.state["running"]:
-            return
-        held = {b.get("action") for b in self.held.values()}
+        held = {b.get("action") for b in self.held.values()} | self.axis_actions
         m, d = self.scene.model, self.scene.data
-        if isinstance(self.policy, DualVLA):
+        if isinstance(self.policy, VlaSonic):
             self.policy.step(self.scene, held, self.state)
+            return
+        if not self.state["running"]:
             return
         for _ in range(max(1, min(100, round(.02 / m.opt.timestep)))):
             if self.policy:
@@ -275,21 +293,56 @@ if __name__ == "__main__":
     parser.add_argument("--origin", action="append", help="Exact TeleHub origin, may repeat")
     parser.add_argument("--bindings", type=Path)
     parser.add_argument("--scene", type=Path, default=HERE/"demo.xml")
+    parser.add_argument("--room", type=Path, help="Pure environment package merged with --scene robot zip")
+    parser.add_argument("--sonic", type=Path, help="SONIC v1.1 dir (model_decoder/encoder.onnx)")
+    parser.add_argument("--planner", type=Path, help="planner_sonic.onnx (default: sibling of --sonic)")
+    parser.add_argument("--spawn", default="0,0,0", help="Initial robot pose x,y,yaw_deg for VLA+SONIC")
+    parser.add_argument("--hand-kp", type=float, default=5.0, help="Dex3 hand PD stiffness")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--wbc", type=Path, help="Directory with policy.onnx and deploy.yaml")
     group.add_argument("--vla", type=Path, help="Trusted 3pkg workspace with code and models")
     args = parser.parse_args()
     config = args.bindings or (args.wbc/"deploy.yaml" if args.wbc else HERE/("vla.yaml" if args.vla else "deploy.yaml"))
     bindings = load_bindings(config)
-    model = (mj.MjModel.from_xml_path(str(args.scene)) if args.scene.suffix == ".xml"
-             else load_package(args.scene.read_bytes()))
-    policy = WBC(args.wbc) if args.wbc else DualVLA(args.vla.resolve()) if args.vla else None
+    spawn_parts = [float(x) for x in args.spawn.split(",")]
+    if len(spawn_parts) != 3:
+        raise SystemExit("--spawn 需要 x,y,yaw_deg")
+    spawn = tuple(spawn_parts)
+
     robot_zip = None
-    if policy and args.scene.suffix == ".zip":
+    if args.scene.suffix == ".zip":
         import zipfile
         with zipfile.ZipFile(args.scene) as archive:
             if "mujoco/unitree_g1/g1_29dof_with_hand.xml" in archive.namelist():
                 robot_zip = args.scene
+    if args.room:
+        if robot_zip is None:
+            raise SystemExit("--room 纯环境需要配合含 G1 的 --scene <g1.zip>")
+        model = load_package(args.room.read_bytes(), robot_zip=robot_zip)
+    else:
+        model = (mj.MjModel.from_xml_path(str(args.scene)) if args.scene.suffix == ".xml"
+                 else load_package(args.scene.read_bytes()))
+
+    if args.wbc:
+        policy = WBC(args.wbc)
+    elif args.vla:
+        sonic_dir = args.sonic
+        if sonic_dir is None:
+            env = os.environ.get("SONIC_MODEL_DIR")
+            candidates = [Path(env)] if env else []
+            candidates += [
+                HERE / "sonic_v1_1",
+                Path.cwd() / ".sonic_deps/models/policy/sonic_v1_1",
+            ]
+            sonic_dir = next((p for p in candidates if (p / "model_decoder.onnx").is_file()), None)
+        if sonic_dir is None:
+            raise SystemExit("--vla 完整 SONIC 闭环需要 --sonic <.../policy/sonic_v1_1>")
+        policy = VlaSonic(
+            args.vla.resolve(), sonic_dir.resolve(), planner_path=args.planner,
+            spawn=spawn, hand_kp=args.hand_kp,
+        )
+    else:
+        policy = None
     sandbox = Sandbox(Scene(model), bindings, policy, robot_zip)
     try:
         web.run_app(sandbox.app(args.origin or ["http://localhost:3000", "http://127.0.0.1:3000"]),

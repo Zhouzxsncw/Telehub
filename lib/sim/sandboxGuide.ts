@@ -13,7 +13,7 @@ Python 3.11+ 示例
 同一端口，前缀 /sandbox/v1。浏览器连接 WS /ws 并发送
     {"type":"hello","version":1}
 服务回复，每次模型、键位、场景变化时重新发送
-    {"type":"manifest","version":1,"session":"随机临时令牌","scene":"room","upload":true,"revision":"abc123","gamepad":"browser","views":[{"id":"main","label":"本地相机","format":"jpeg"}],"bindings":[{"device":"keyboard","code":"KeyP","label":"自定义动作","trigger":"down","modifiers":["Shift"]}]}
+    {"type":"manifest","version":1,"session":"随机临时令牌","scene":"room","upload":true,"revision":"abc123","gamepad":"browser","views":[{"id":"main","label":"本地相机","format":"jpeg"}],"bindings":[{"device":"keyboard","code":"KeyP","label":"自定义动作","trigger":"down","modifiers":["Shift"]}],"freeCamera":{"lookat":[0,0,0.5],"distance":3,"azimuth":-130,"elevation":-20}}
 
 views、bindings 必填，可为空数组。未提供三维资源时省略 revision。session 仅在当前连接有效。客户端后续指令包含 session、单调递增 seq，禁止重放。每 1.5 秒 ping，服务回 pong。失焦或断开前 release_all，清除所有持续输入。服务超时必须独立清空并暂停。断线新建会话。4002 表示版本不兼容，4009 表示已有控制者。
 
@@ -21,7 +21,7 @@ views、bindings 必填，可为空数组。未提供三维资源时省略 revis
 
     {"type":"input","session":"…","seq":1,"device":"keyboard","code":"KeyP","key":"P","phase":"down","modifiers":["Shift"],"repeat":false}
     {"type":"input","session":"…","seq":2,"device":"gamepad","axes":[0.2,0],"buttons":[1,0]}
-    {"type":"state","model":"pick","running":true,"ack":2,"steps":42,"event":"已切换","inferMs":15.2}
+    {"type":"state","model":"pick","running":true,"ack":2,"steps":42,"event":"已切换","inferMs":15.2,"tokens":[40,64],"base":[0,0,0.78],"box":[1.19,1.58,0.76],"walking":false}
     {"type":"error","message":"用户可读的原因"}
 
 键盘用 KeyboardEvent.code，修饰键为 Control、Alt、Shift、Meta。phase 为 down/up，触发时机 trigger 为 down/up/hold，后者由本地按下和松开计时。虚拟按钮也发同样的 code 和 phase，可无 key。系统快捷键可能被截获，请保留虚拟按钮。gamepad=host 表示本机直接采集，browser 为网页发送变化快照，断开设备发空数组。示例 Button0 对应按钮索引 0，轴值由用户控制程序解释。

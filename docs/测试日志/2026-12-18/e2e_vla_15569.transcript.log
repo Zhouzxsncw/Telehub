@@ -1,0 +1,48 @@
+[VLA+SONIC] 真实房间 + G1 + GR00T + SONIC：/home/zzx/TeleHub/3pkg_dev_live
+  PASS  资产存在 /home/zzx/TeleHub/public/g1-scene/g1-7520214420313a48.zip
+  PASS  资产存在 /home/zzx/TeleHub/room_vla_byos_scene.tar.gz
+  PASS  资产存在 /home/zzx/TeleHub/3pkg_dev_live/code/manifest.yaml
+  PASS  资产存在 /home/zzx/TeleHub/3pkg_dev_live/models
+  PASS  资产存在 /home/zzx/TeleHub/sdk/local_sandbox/vla.yaml
+  PASS  资产存在 /home/zzx/telehub-local-gpu/wbc/.sonic_deps/models/policy/sonic_v1_1/model_decoder.onnx
+  PASS  资产存在 /home/zzx/telehub-local-gpu/wbc/.sonic_deps/models/policy/sonic_v1_1/model_encoder.onnx
+  服务命令: /home/zzx/miniconda3/envs/gear_sonic_inference/bin/python /home/zzx/TeleHub/sdk/local_sandbox/telehub_server.py --origin http://10.151.43.59:3000 --port 15569 --scene /home/zzx/TeleHub/public/g1-scene/g1-7520214420313a48.zip --room /home/zzx/TeleHub/room_vla_byos_scene.tar.gz --vla /home/zzx/TeleHub/3pkg_dev_live --sonic /home/zzx/telehub-local-gpu/wbc/.sonic_deps/models/policy/sonic_v1_1 --spawn 1.20,1.12,90
+  服务日志: docs/测试日志/2026-12-18/telehub_e2e_vla_15569.log
+  提示：GR00T 双模型 + SONIC 权重加载约 10-60 秒，请耐心等待。
+  ... GR00T+SONIC 加载: 等待服务监听 127.0.0.1:15569（剩余 899s）
+  ... GR00T+SONIC 加载: 等待服务监听 127.0.0.1:15569（剩余 889s）
+  PASS  manifest 键位含 VLA/行走/复位 — ['Button0', 'Button1', 'Button2', 'Button3', 'Button8', 'Digit1', 'Digit2', 'KeyA', 'KeyD', 'KeyE', 'KeyP', 'KeyQ', 'KeyR', 'KeyS', 'KeyW', 'KeyX']
+  PASS  manifest 含实体手柄键位 — ['Button0', 'Button1', 'Button2', 'Button3', 'Button8']
+  PASS  真实 room_vla 相机已加载 — ['本地相机', 'vla_overview_cam', 'vla_closeup_cam', 'head_camera', 'living_left', 'living_right', 'kitchen_closeup', 'dining_table_72x75', 'top_down']
+  PASS  真实 GR00T+SONIC 已加载 — GR00T · pick · SONIC
+  PASS  manifest 有相机视图 — ['本地相机', 'vla_overview_cam', 'vla_closeup_cam', 'head_camera', 'living_left', 'living_right', 'kitchen_closeup', 'dining_table_72x75', 'top_down']
+  PASS  存在 head_camera 视图
+  PASS  相机 main 返回 JPEG — status=200 type=image/jpeg
+  PASS  相机 main JPEG 头正确
+  PASS  相机 main 分辨率达标 — 1280x720
+  PASS  相机 cam2 返回 JPEG — status=200 type=image/jpeg
+  PASS  相机 cam2 JPEG 头正确
+  PASS  相机 cam2 分辨率达标 — 1280x720
+  PASS  manifest 含 freeCamera 默认值 — {'lookat': [0.2, -1.2, 1.0], 'distance': 9.0, 'azimuth': -140.0, 'elevation': -22.0}
+  PASS  本地相机自由视角参数可用
+  PASS  自由视角参数改变渲染画面
+  PASS  三维几何接口返回 200
+  PASS  三维几何含 geoms/nq — geoms=222 nq=57
+  PASS  三维帧 transforms 长度匹配 geoms — 10656B / 222 geoms
+  PASS  三维帧 qpos 长度等于 nq
+  PASS  SONIC 站立在真实验证位 — [1.2, 1.121, 0.783]
+  PASS  房间巧克力盒已加载 — [1.195, 1.58, 0.755]
+  PASS  SONIC 规划器行走（S 后退） — 位移 0.140m, base [1.2, 1.121, 0.783] -> [1.338, 1.145, 0.765]
+  PASS  Reset 回到验证位 — [1.2, 1.124, 0.762]
+  PASS  按 1 切到 pick
+  PASS  Pick 真实推理返回 Token 40 × 64 — steps=1 inferMs=822.4
+  PASS  抓取闭环：巧克力盒离桌 — box z 0.755 -> 0.798
+  PASS  Pick X 暂停
+  PASS  按 2 切到 place 且步数清零
+  PASS  Place 真实推理返回 Token 40 × 64 — steps=1 inferMs=59.8
+  PASS  放置闭环：巧克力盒落回桌面 — z=0.754 (基准 0.755)
+  PASS  放置闭环：盒子位置变化 — 位移 0.176m
+  PASS  Place X 暂停
+  PASS  手柄快照输入被服务端确认
+  PASS  服务端无错误消息 — []
+[VLA+SONIC] 全部通过

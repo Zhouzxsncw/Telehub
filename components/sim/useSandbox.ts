@@ -29,6 +29,9 @@ type State = {
   steps?: number;
   inferMs?: number;
   tokens?: number[];
+  base?: number[];
+  box?: number[];
+  walking?: boolean;
 };
 
 export const api = "/sandbox/v1";
@@ -115,6 +118,9 @@ export function useSandbox(endpoint: string) {
               ack: Number(msg.ack ?? 0), steps: Number(msg.steps ?? 0),
               inferMs: msg.inferMs == null ? undefined : Number(msg.inferMs),
               tokens: Array.isArray(msg.tokens) ? msg.tokens.map(Number) : undefined,
+              base: Array.isArray(msg.base) ? msg.base.map(Number) : undefined,
+              box: Array.isArray(msg.box) ? msg.box.map(Number) : undefined,
+              walking: typeof msg.walking === "boolean" ? msg.walking : undefined,
             });
           } else if (msg.type === "frame" && active?.revision && active.revision === msg.revision) {
             const transforms = new Float32Array(decode(msg.transforms));

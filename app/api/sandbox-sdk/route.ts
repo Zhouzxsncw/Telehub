@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { sandboxGuide } from "@/lib/sim/sandboxGuide";
 import { zipSync } from "fflate";
 
-const files = ["telehub_server.py", "scene.py", "policies.py", "deploy.yaml", "demo.xml",
-  "vla.yaml", "wbc.yaml", "requirements.txt", "README.md"];
+const files = ["telehub_server.py", "scene.py", "policies.py", "sonic.py", "sonic_planner.py",
+  "deploy.yaml", "demo.xml", "vla.yaml", "wbc.yaml", "requirements.txt", "README.md"];
 
 export async function GET() {
   const entries = await Promise.all(files.map(async name => [
