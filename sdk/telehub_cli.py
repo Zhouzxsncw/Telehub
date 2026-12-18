@@ -55,7 +55,7 @@ def _require_numpy():
     return np
 
 DEFAULT_WORKSPACE = Path(os.environ.get("TELEHUB_WORKSPACE", "/workspace"))
-CODE_EXTS = {".py", ".yaml", ".yml", ".json", ".toml", ".txt", ".cfg", ".ini"}
+CODE_EXTS = {".py", ".yaml", ".yml", ".json", ".toml", ".txt", ".cfg", ".ini", ".xml"}
 SKIP_DIRS = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache", "node_modules", ".venv", "venv"}
 MODEL_MANIFEST_NAME = ".model_manifest.json"
 STATE_FILE_NAME = ".telehub_state.json"
