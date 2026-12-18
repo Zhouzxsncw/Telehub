@@ -55,7 +55,8 @@ class Sandbox:
         for i in range(scene.model.ncam):
             self.cameras[f"cam{i}"] = i
         self.held = {}
-        self.buttons = set()
+        self.pad_buttons = set()
+        self.pad_rearm = True
         self.axes = []
         self.axis_actions = set()
         self.state = dict(type="state", running=False, model=self.policy.name if self.policy else "MuJoCo",
@@ -64,28 +65,102 @@ class Sandbox:
 
     def release(self):
         self.held.clear()
-        self.buttons.clear()
         self.axes = []
         self.axis_actions = set()
         self.state["running"] = False
+        self.pad_rearm = True
 
-    def _update_axes(self):
+    def _reset_scene(self):
+        self.held.clear()
+        self.axes = []
+        self.axis_actions = set()
+        self.state["running"] = False
+        mj.mj_resetData(self.scene.model, self.scene.data)
+        if self.policy:
+            self.policy.bind(self.scene)
+        mj.mj_forward(self.scene.model, self.scene.data)
+        self.state.update(steps=0, inferMs=None, tokens=None)
+
+    def _start_vla(self, slot, label):
+        self.held.clear()
+        self.axis_actions = set()
+        self.state["running"] = False
+        self.policy.set_slot(slot)
+        self.state.update(steps=0, inferMs=None, tokens=None, running=True, event=label)
+        self.changed = True
+
+    def _apply_gamepad(self, message):
+        vals = message.get("buttons") or []
+        pressed = {i for i, v in enumerate(vals) if float(v) > 0.5}
+        rising = pressed - self.pad_buttons
+        self.pad_buttons = pressed
+        axes = [float(v) for v in (message.get("axes") or [])]
+        if not axes and not pressed:
+            self.held.clear()
+            self.axis_actions = set()
+            self.axes = []
+            self.pad_rearm = False
+            self.state["event"] = "手柄已断开"
+            return
+        self.axes = axes
+        lb = 4 in pressed
+        if self.pad_rearm and not lb:
+            self.pad_rearm = False
+        lb_ok = lb and not self.pad_rearm
+
+        def stop_motion(label):
+            self.held.clear()
+            self.axis_actions = set()
+            self.state["running"] = False
+            self.pad_rearm = True
+            self.state["event"] = label
+
+        if 1 in rising or 8 in rising:
+            stop_motion("暂停 / 急停 (B)" if 1 in rising else "急停 / 暂停 (Select)")
+            return
+        if lb and 5 in pressed and 9 in rising:
+            self._reset_scene()
+            self.pad_rearm = True
+            self.state["event"] = "复位场景 (LB+RB+Start)"
+            return
+        if 9 in rising and not lb:
+            self.state["running"] = True
+            self.state["event"] = "执行 (Start)"
+            return
+        if lb_ok and 11 in rising:
+            if hasattr(self.policy, "facing_yaw"):
+                self.policy.facing_yaw = 0.0
+            self.state["event"] = "朝向归零 (LB+R3)"
+            return
+
         def axis(i):
-            return float(self.axes[i]) if i < len(self.axes) else 0.0
+            return axes[i] if i < len(axes) else 0.0
+
+        stick_active = lb_ok and any(abs(axis(i)) > 0.35 for i in (0, 1, 2))
+        if lb_ok and 14 in rising and not stick_active and hasattr(self.policy, "set_slot"):
+            self._start_vla("pick", "抓取 (LB+D←)")
+            return
+        if lb_ok and 15 in rising and not stick_active and hasattr(self.policy, "set_slot"):
+            self._start_vla("place", "放置 (LB+D→)")
+            return
+
         acts = set()
-        if axis(1) < -0.35:
-            acts.add("forward")
-        elif axis(1) > 0.35:
-            acts.add("back")
-        if axis(0) < -0.35:
-            acts.add("left")
-        elif axis(0) > 0.35:
-            acts.add("right")
-        if axis(2) < -0.35:
-            acts.add("turnLeft")
-        elif axis(2) > 0.35:
-            acts.add("turnRight")
+        if lb_ok:
+            if axis(1) < -0.35:
+                acts.add("forward")
+            elif axis(1) > 0.35:
+                acts.add("back")
+            if axis(0) < -0.35:
+                acts.add("left")
+            elif axis(0) > 0.35:
+                acts.add("right")
+            if axis(2) < -0.35:
+                acts.add("turnLeft")
+            elif axis(2) > 0.35:
+                acts.add("turnRight")
         self.axis_actions = acts
+        if acts:
+            self.state["event"] = "手柄移动"
 
     def manifest(self):
         return dict(type="manifest", version=1, session=self.session, scene=self.scene.revision[:10],
@@ -96,12 +171,7 @@ class Sandbox:
 
     def apply(self, message):
         if message["device"] == "gamepad" and "buttons" in message:
-            self.axes = message.get("axes", [])
-            self._update_axes()
-            pressed = {f"Button{i}" for i, value in enumerate(message["buttons"]) if value > .5}
-            for code in self.buttons ^ pressed:
-                self.apply(dict(device="gamepad", code=code, phase="down" if code in pressed else "up"))
-            self.buttons = pressed
+            self._apply_gamepad(message)
             return
         key = (message["device"], message["code"])
         down = message["phase"] == "down"
@@ -127,12 +197,7 @@ class Sandbox:
         elif action == "stop":
             self.release()
         elif action == "reset":
-            self.release()
-            mj.mj_resetData(self.scene.model, self.scene.data)
-            if self.policy:
-                self.policy.bind(self.scene)
-            mj.mj_forward(self.scene.model, self.scene.data)
-            self.state.update(steps=0, inferMs=None, tokens=None)
+            self._reset_scene()
         elif action in ("pick", "place") and hasattr(self.policy, "set_slot"):
             self.release()
             self.policy.set_slot(action)

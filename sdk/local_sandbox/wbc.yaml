@@ -1,13 +1,13 @@
 bindings:
   - {code: KeyP, label: 运行策略, action: start}
   - {code: KeyX, label: 暂停, action: stop}
-  - {code: KeyR, label: 复位, action: reset}
+  - {code: KeyR, label: 复位场景, action: reset}
   - {code: KeyW, label: 前进, trigger: hold, action: forward}
   - {code: KeyS, label: 后退, trigger: hold, action: back}
   - {code: KeyA, label: 左移, trigger: hold, action: left}
   - {code: KeyD, label: 右移, trigger: hold, action: right}
   - {code: KeyQ, label: 左转, trigger: hold, action: turnLeft}
   - {code: KeyE, label: 右转, trigger: hold, action: turnRight}
-  - {device: gamepad, code: Button0, label: 运行 (A), action: start}
-  - {device: gamepad, code: Button1, label: 暂停 (B), action: stop}
-  - {device: gamepad, code: Button8, label: 复位 (View), action: reset}
+  - {device: gamepad, code: "Start", label: 运行策略, action: start}
+  - {device: gamepad, code: "B", label: 暂停, action: stop}
+  - {device: gamepad, code: "LB+RB+Start", label: 复位场景, action: reset}

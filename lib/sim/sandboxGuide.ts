@@ -24,7 +24,7 @@ views、bindings 必填，可为空数组。未提供三维资源时省略 revis
     {"type":"state","model":"pick","running":true,"ack":2,"steps":42,"event":"已切换","inferMs":15.2,"tokens":[40,64],"base":[0,0,0.78],"box":[1.19,1.58,0.76],"walking":false}
     {"type":"error","message":"用户可读的原因"}
 
-键盘用 KeyboardEvent.code，修饰键为 Control、Alt、Shift、Meta。phase 为 down/up，触发时机 trigger 为 down/up/hold，后者由本地按下和松开计时。虚拟按钮也发同样的 code 和 phase，可无 key。系统快捷键可能被截获，请保留虚拟按钮。gamepad=host 表示本机直接采集，browser 为网页发送变化快照，断开设备发空数组。示例 Button0 对应按钮索引 0，轴值由用户控制程序解释。
+键盘用 KeyboardEvent.code，修饰键为 Control、Alt、Shift、Meta。phase 为 down/up，触发时机 trigger 为 down/up/hold，后者由本地按下和松开计时。gamepad=host 表示本机直接采集，browser 为网页发送归一化到标准布局的变化快照（axes/buttons 数组），断开设备发空数组。关键动作类绑定（如抓取/放置/执行/暂停/复位，action 字段为 pick/place/start/stop/reset）会在网页右侧精简展示，移动类绑定不展示；网页除复位外不提供虚拟按钮。
 
 WBC 从原始 deploy.yaml 提取所有键位。未提供时从本地控制逻辑补充，使用 --bindings 传给示例，不得猜测。VLA 自行声明任意启动、停止、切换及多模型指令。保留用户原有推理和动作解码器，推理勿阻塞会话。服务端确认后更新 state，ack 表示最后处理的输入序号。未知绑定必须报错。
 

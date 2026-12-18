@@ -7,6 +7,7 @@ export type Binding = {
   label: string;
   modifiers?: string[];
   trigger?: "down" | "hold" | "up";
+  action?: string;
 };
 
 export type Manifest = {

@@ -31,6 +31,9 @@
 .sb-key { user-select:none; touch-action:none; display:flex; align-items:center; justify-content:space-between; gap:10px; cursor:pointer; width:100%; margin-bottom:6px; padding:9px; border:1px solid var(--line); background:var(--surface); color:var(--text); border-radius:8px; font-size:13px; }
 .sb-key:hover, .sb-key:active { background:var(--accent-soft); border-color:var(--accent); }
 .sb-key kbd { font:600 12px monospace; color:var(--accent-strong); }
+.sb-key.static { cursor:default; }
+.sb-key.static:hover { background:var(--surface); border-color:var(--line); }
+.sb-keys { display:inline-flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; align-items:center; }
 .sb-error { padding:10px; background:var(--warn-soft); color:var(--warn); font-size:13px; overflow-wrap:anywhere; }
 @media(max-width:960px) {
   .sb-live { display:flex; flex-direction:column; overflow:visible; flex:none; }

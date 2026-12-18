@@ -24,6 +24,6 @@ WBC 示例按 G1 SDK 29 轴顺序读取 deploy.yaml 和 policy.onnx。默认使�
       --vla 3pkg_dev_live --sonic <SONIC_MODEL_DIR> --spawn 0,0,0
 
 - `--room` 将纯环境包与 `--scene` 的 G1 包合并，`--spawn x,y,yaw_deg` 设置初始位姿（默认 0,0,0；例如对位到餐桌前可用 `1.20,1.12,90`）。
-- 完整流程：WASD / 左摇杆行走（右摇杆或 Q/E 转向，SONIC planner 规划）、1 / X 键（手柄 X）选 Pick、2 / Y 键（手柄 Y）选 Place、P / A 键开始 VLA 推理、X / B 键暂停、R / View 键复位场景。VLA 输出 motion_token 由 SONIC 解码驱动全身 29 轴，双手 7+7 轴由 PD 闭合抓放；推理约 0.4s 刷新一次动作块（30Hz 播放），PAUSE 后保持当前姿态并可按摇杆行走。
+- 完整流程（手柄按 3pkg `GAMEPAD_GUIDE` 约定）：按住 LB 作死人开关，左摇杆全向移动、右摇杆转向（键盘 WASD/QE 兜底）；LB+D← 一键触发 Pick，LB+D→ 一键触发 Place（键盘先 1/2 选槽再按 P）；B 冻结/暂停、Select 急停暂停、LB+RB+Start 复位场景、LB+R3 朝向归零。VLA 输出 motion_token 由 SONIC 解码驱动全身 29 轴，双手 7+7 轴由 PD 闭合抓放；推理约 0.4s 刷新一次动作块（30Hz 播放），暂停后保持当前姿态与抓力，松开 LB/失焦立即清空行走输入。网页右侧只列关键按键（抓取/放置/执行/暂停/复位），不展示移动键，除复位按钮外不提供网页虚拟操作键。
 
 详细协议见网页「适配契约 → 本地服务」。

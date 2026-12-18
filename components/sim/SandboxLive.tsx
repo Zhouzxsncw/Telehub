@@ -204,6 +204,49 @@ const GP_LABELS: Record<string, string> = {
   Button12: "D↑", Button13: "D↓", Button14: "D←", Button15: "D→",
 };
 
+function normalizeGamepad(device: Gamepad | null | undefined) {
+  if (!device) return { device: "gamepad", axes: [] as number[], buttons: [] as number[] };
+  const rawA = Array.from(device.axes);
+  const rawB = Array.from(device.buttons, b => b.value);
+  if (device.mapping === "standard") {
+    return {
+      device: "gamepad",
+      axes: [rawA[0] ?? 0, rawA[1] ?? 0, rawA[2] ?? 0, rawA[3] ?? 0],
+      buttons: Array.from({ length: 16 }, (_, i) => rawB[i] ?? 0),
+    };
+  }
+  const buttons = new Array<number>(16).fill(0);
+  for (let i = 0; i < 6; i++) buttons[i] = rawB[i] ?? 0;
+  buttons[6] = Math.max(0, Math.min(1, ((rawA[2] ?? -1) + 1) * 0.5));
+  buttons[7] = Math.max(0, Math.min(1, ((rawA[5] ?? -1) + 1) * 0.5));
+  buttons[8] = rawB[6] ?? 0;
+  buttons[9] = rawB[7] ?? 0;
+  buttons[10] = rawB[9] ?? 0;
+  buttons[11] = rawB[10] ?? 0;
+  const hatX = rawA[6] ?? 0;
+  const hatY = rawA[7] ?? 0;
+  if (hatX < -0.5 || (rawB[14] ?? 0) > 0.5) buttons[14] = 1;
+  if (hatX > 0.5 || (rawB[15] ?? 0) > 0.5) buttons[15] = 1;
+  if (hatY < -0.5 || (rawB[12] ?? 0) > 0.5) buttons[12] = 1;
+  if (hatY > 0.5 || (rawB[13] ?? 0) > 0.5) buttons[13] = 1;
+  return {
+    device: "gamepad",
+    axes: [rawA[0] ?? 0, rawA[1] ?? 0, rawA[3] ?? 0, rawA[4] ?? 0],
+    buttons,
+  };
+}
+
+function prettyKey(parts: string[]): string {
+  return parts.map(p => {
+    if (/^Key[A-Z]$/.test(p)) return p.slice(3);
+    if (/^Digit\d$/.test(p)) return p.slice(5);
+    if (p === "Escape") return "Esc";
+    return p;
+  }).join(" + ");
+}
+
+const KEY_ACTIONS = ["pick", "place", "start", "stop", "reset"] as const;
+
 export default function SandboxLive({ endpoint, manifest: m, state, frame, send, setError }: Live) {
   const [choice, setChoice] = useState("");
   const [focused, setFocused] = useState(false);
@@ -241,8 +284,7 @@ export default function SandboxLive({ endpoint, manifest: m, state, frame, send,
       catch { setPad("浏览器未授权手柄"); return; }
       setPad(device?.id ?? "");
       if (!device && !last) return;
-      const snapshot = { device: "gamepad", axes: Array.from(device?.axes ?? []),
-        buttons: Array.from(device?.buttons ?? [], b => b.value) };
+      const snapshot = normalizeGamepad(device);
       const serialized = JSON.stringify(snapshot);
       if (serialized !== last) send("input", snapshot);
       last = device ? serialized : "";
@@ -263,9 +305,11 @@ export default function SandboxLive({ endpoint, manifest: m, state, frame, send,
     send("input", { device: "keyboard", code: e.code, key: e.key, phase, modifiers: mods, repeat: e.repeat });
   }
 
-  function virtual(b: Binding, phase: "down" | "up") {
-    if (uploading) return;
-    send("input", { device: b.device, code: b.code, modifiers: b.modifiers ?? [], phase, repeat: false });
+  function triggerBinding(b: Binding | undefined) {
+    if (!b || uploading) return;
+    const msg = { device: b.device, code: b.code, modifiers: b.modifiers ?? [], repeat: false };
+    send("input", { ...msg, phase: "down" });
+    send("input", { ...msg, phase: "up" });
   }
 
   async function upload(file: File) {
@@ -283,6 +327,19 @@ export default function SandboxLive({ endpoint, manifest: m, state, frame, send,
     } catch (e) { setError("场景上传失败 · " + String(e)); }
     finally { setUploading(false); }
   }
+
+  const keyGroups = KEY_ACTIONS.flatMap(action => {
+    const list = m.bindings.filter(b => (b.action ?? b.code) === action);
+    if (!list.length) return [];
+    return [{
+      action,
+      label: list[0].label,
+      keys: list.map(b => b.device === "gamepad"
+        ? `手柄 ${GP_LABELS[b.code] ?? b.code}`
+        : prettyKey([...(b.modifiers ?? []), b.code])),
+      binding: list.find(b => b.device === "keyboard") ?? list[0],
+    }];
+  });
   return <div className="sb-live" ref={area} tabIndex={0}
     onFocus={() => setFocused(true)}
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) release(); }}
@@ -328,17 +385,20 @@ export default function SandboxLive({ endpoint, manifest: m, state, frame, send,
         {state.base && <span className="mono">位置 {state.base.map(v => v.toFixed(2)).join(", ")}</span>}
         {state.box && <span className="mono">盒子 {state.box.map(v => v.toFixed(3)).join(", ")}</span>}
       </div>
-      {m.bindings.length > 0 && <h4>操作按键</h4>}
-      {m.bindings.map((b, i) => <button className="sb-key" key={i} disabled={uploading}
-        onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); virtual(b, "down"); }}
-        onLostPointerCapture={() => virtual(b, "up")}
-        onClick={e => { if (e.detail === 0) { virtual(b, "down"); virtual(b, "up"); } }}>
-        <kbd>{b.device === "gamepad"
-          ? `手柄 ${GP_LABELS[b.code] ?? b.code}`
-          : [...(b.modifiers ?? []), b.code].join(" + ")}</kbd>
-        <span>{b.label}{b.trigger === "hold" ? " · 按住" : b.trigger === "up" ? " · 松开" : ""}</span>
-      </button>)}
-      {m.gamepad && <p>{m.gamepad === "host" ? "手柄由本地服务采集" : pad || "浏览器手柄待机"}</p>}
+      {keyGroups.length > 0 && <h4>关键按键</h4>}
+      {keyGroups.map(g => g.action === "reset" ? (
+        <button type="button" className="sb-key" key={g.action} disabled={uploading}
+          onClick={() => triggerBinding(g.binding)}>
+          <span>{g.label}</span>
+          <span className="sb-keys">{g.keys.map(k => <kbd key={k}>{k}</kbd>)}</span>
+        </button>
+      ) : (
+        <div className="sb-key static" key={g.action}>
+          <span>{g.label}</span>
+          <span className="sb-keys">{g.keys.map(k => <kbd key={k}>{k}</kbd>)}</span>
+        </div>
+      ))}
+      {m.gamepad && <p>{m.gamepad === "host" ? "手柄由本地服务采集" : pad ? `手柄 · ${pad}` : "手柄：点击画面后按任一键唤醒"}</p>}
       <h4>操作记录 · 回执 {state.ack ?? "—"}</h4>
       {log.map((entry, i) => <p key={i}>{entry}</p>)}
     </aside>

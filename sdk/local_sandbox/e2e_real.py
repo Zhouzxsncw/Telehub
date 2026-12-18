@@ -414,8 +414,8 @@ async def run_vla(origin, port, log_dir, vla_timeout, infer_timeout, sonic_dir=S
             need = {"Digit1", "Digit2", "KeyP", "KeyX", "KeyR", "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE"}
             check.require(need <= codes, "manifest 键位含 VLA/行走/复位", str(sorted(codes)))
             gp = {b["code"] for b in client.manifest.get("bindings", []) if b.get("device") == "gamepad"}
-            check.require({"Button0", "Button1", "Button2", "Button3", "Button8"} <= gp,
-                          "manifest 含实体手柄键位", str(sorted(gp)))
+            check.require({"LB+D←", "LB+D→", "Start", "B / Select", "LB+RB+Start"} <= gp,
+                          "manifest 含 3pkg 手柄键位", str(sorted(gp)))
             labels = [v.get("label") or v["id"] for v in client.manifest.get("views", [])]
             check.require("head_camera" in labels and "vla_overview_cam" in labels,
                           "真实 room_vla 相机已加载", str(labels))
@@ -497,12 +497,45 @@ async def run_vla(origin, port, log_dir, vla_timeout, infer_timeout, sonic_dir=S
             await client.wait_state(lambda m: m.get("running") is False, timeout=20, ack_at_least=seq)
             check.require(client.state["running"] is False, "Place X 暂停")
 
-            client.seq += 1
-            await client.send({"type": "input", "session": client.session_id, "seq": client.seq,
-                               "device": "gamepad", "axes": [0.0, 0.0, 0.0, 0.0],
-                               "buttons": [0.0] * 16})
-            await client.wait_state(lambda m: m.get("ack", 0) >= client.seq, timeout=10)
-            check.require(True, "手柄快照输入被服务端确认")
+            async def pad_snapshot(buttons_idx, axes):
+                arr = [0.0] * 16
+                for idx in buttons_idx:
+                    arr[idx] = 1.0
+                client.seq += 1
+                await client.send({"type": "input", "session": client.session_id, "seq": client.seq,
+                                   "device": "gamepad", "buttons": arr, "axes": axes})
+                return client.seq
+
+            seq = await pad_snapshot([], [0.0, 0.0, 0.0, 0.0])
+            await client.wait_state(lambda m: m.get("ack", 0) >= seq, timeout=10)
+            base_before_pad = list(client.state["base"])
+            seq = await pad_snapshot([4], [0.0, 0.8, 0.0, 0.0])  # LB + 左摇杆后拉
+            state = await client.wait_state(
+                lambda m: m.get("base") and math.hypot(m["base"][0] - base_before_pad[0],
+                                                       m["base"][1] - base_before_pad[1]) >= 0.05,
+                timeout=8, ack_at_least=seq,
+            )
+            check.require(state.get("base") is not None, "手柄 LB+左摇杆后退行走",
+                          f"位移 {math.hypot(state['base'][0]-base_before_pad[0], state['base'][1]-base_before_pad[1]):.3f}m")
+            seq = await pad_snapshot([], [0.0, 0.0, 0.0, 0.0])
+            await client.wait_state(lambda m: m.get("ack", 0) >= seq, timeout=10)
+            seq = await pad_snapshot([4, 14], [0.0, 0.0, 0.0, 0.0])  # LB + D← 一键 Pick
+            state = await client.wait_state(
+                lambda m: m.get("running") is True and "pick" in str(m.get("model", "")),
+                timeout=15, ack_at_least=seq,
+            )
+            check.require(state.get("running") is True, "手柄 LB+D← 一键触发 Pick")
+            seq = await pad_snapshot([1], [0.0, 0.0, 0.0, 0.0])  # B 冻结/暂停
+            state = await client.wait_state(lambda m: m.get("running") is False, timeout=15, ack_at_least=seq)
+            check.require(state.get("running") is False, "手柄 B 暂停/冻结")
+            seq = await pad_snapshot([4, 5, 9], [0.0, 0.0, 0.0, 0.0])  # LB+RB+Start 复位
+            state = await client.wait_state(
+                lambda m: m.get("steps") == 0 and m.get("tokens") is None and m.get("base")
+                and math.hypot(m["base"][0] - base0[0], m["base"][1] - base0[1]) < 0.08,
+                timeout=25, ack_at_least=seq,
+            )
+            check.require(state.get("base") is not None, "手柄 LB+RB+Start 复位场景", str(state.get("base")))
+            await pad_snapshot([], [0.0, 0.0, 0.0, 0.0])
             check.require(not client.errors, "服务端无错误消息", str(client.errors))
             await client.close()
             client = None

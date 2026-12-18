@@ -2,7 +2,7 @@ bindings:
   - {code: Digit1, label: 抓取 (Pick), action: pick}
   - {code: Digit2, label: 放置 (Place), action: place}
   - {code: KeyP, label: 执行 VLA, action: start}
-  - {code: KeyX, label: 暂停 VLA, action: stop}
+  - {code: KeyX, label: 暂停 / 急停, action: stop}
   - {code: KeyR, label: 复位场景, action: reset}
   - {code: KeyW, label: 前进, trigger: hold, action: forward}
   - {code: KeyS, label: 后退, trigger: hold, action: back}
@@ -10,8 +10,8 @@ bindings:
   - {code: KeyD, label: 右移, trigger: hold, action: right}
   - {code: KeyQ, label: 左转, trigger: hold, action: turnLeft}
   - {code: KeyE, label: 右转, trigger: hold, action: turnRight}
-  - {device: gamepad, code: Button0, label: 执行 VLA (A), action: start}
-  - {device: gamepad, code: Button1, label: 暂停 VLA (B), action: stop}
-  - {device: gamepad, code: Button2, label: 抓取 (X), action: pick}
-  - {device: gamepad, code: Button3, label: 放置 (Y), action: place}
-  - {device: gamepad, code: Button8, label: 复位 (View), action: reset}
+  - {device: gamepad, code: "LB+D←", label: 抓取 (Pick), action: pick}
+  - {device: gamepad, code: "LB+D→", label: 放置 (Place), action: place}
+  - {device: gamepad, code: "Start", label: 执行 VLA, action: start}
+  - {device: gamepad, code: "B / Select", label: 暂停 / 急停, action: stop}
+  - {device: gamepad, code: "LB+RB+Start", label: 复位场景, action: reset}
