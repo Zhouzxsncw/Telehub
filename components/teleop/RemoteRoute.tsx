@@ -1,13 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import LogTerminal from "@/components/assets/LogTerminal";
-import {
-  artifactsApi,
-  type PolicyArtifact,
-  type SceneArtifact,
-} from "@/lib/api/artifacts";
 import { ApiError } from "@/lib/api/client";
 import { devContainersApi, type DevRuntimeRevision } from "@/lib/api/devContainers";
 import { leaseApi } from "@/lib/api/lease";
@@ -33,7 +27,6 @@ import VlaControlPanel from "./VlaControlPanel";
 export default function RemoteRoute({
   backend,
   initialStationId,
-  initialPolicyId,
   initialSessionId,
   initialDevRevisionId,
   readOnly = false,
@@ -42,7 +35,6 @@ export default function RemoteRoute({
 }: {
   backend: "real" | "sim";
   initialStationId?: string;
-  initialPolicyId?: number;
   initialSessionId?: string;
   initialDevRevisionId?: string;
   readOnly?: boolean;
@@ -51,14 +43,8 @@ export default function RemoteRoute({
 }) {
   const store = useTeleop();
   const [stations, setStations] = useState<Station[]>([]);
-  const [policies, setPolicies] = useState<PolicyArtifact[]>([]);
-  const [scenes, setScenes] = useState<SceneArtifact[]>([]);
   const [devRevision, setDevRevision] = useState<DevRuntimeRevision | null>(null);
   const [verifyingDevRev, setVerifyingDevRev] = useState(false);
-  const [selectedPolicyId, setSelectedPolicyId] = useState<string>(
-    initialPolicyId ? String(initialPolicyId) : "",
-  );
-  const [selectedSceneId, setSelectedSceneId] = useState<string>("");
   const [loadingStations, setLoadingStations] = useState(backend === "real");
   const [stationId, setStationId] = useState(initialStationId || "station-g1-01");
   const [sessionMode, setSessionMode] = useState<SessionMode>(readOnly ? "observe" : "teleop");
@@ -82,14 +68,8 @@ export default function RemoteRoute({
     if (backend === "real") setLoadingStations(true);
     setError("");
     try {
-      const [list, pols, scs] = await Promise.all([
-        stationsApi.list(),
-        artifactsApi.listPolicies().catch(() => [] as PolicyArtifact[]),
-        artifactsApi.listScenes().catch(() => [] as SceneArtifact[]),
-      ]);
+      const list = await stationsApi.list();
       setStations(list);
-      setPolicies(pols);
-      setScenes(scs);
       setStationId((prev) =>
         prev && list.some((s) => s.id === prev) ? prev : list[0]?.id ?? prev,
       );
@@ -163,7 +143,6 @@ export default function RemoteRoute({
         if (next >= SIM_VERIFY_TARGET_SEC && !simVerifiedSentRef.current) {
           simVerifiedSentRef.current = true;
           const sid = stationId || "station-g1-01";
-          const mountedPolicyId = s.vla.policyId;
           const verifyTasks: Promise<unknown>[] = [
             stationsApi.markSimVerified(sid).then((updated) => {
               if (!updated.allocation?.simVerified) throw new Error("验收状态未更新");
@@ -185,22 +164,6 @@ export default function RemoteRoute({
                 })
                 .catch(() => {
                   /* ignore */
-                }),
-            );
-          } else if (mountedPolicyId) {
-            verifyTasks.push(
-              artifactsApi
-                .markPolicySimVerified(mountedPolicyId)
-                .then((updatedPol) => {
-                  setPolicies((list) => list.map((p) => (p.id === updatedPol.id ? updatedPol : p)));
-                  teleop.log(
-                    "info",
-                    "browser",
-                    `策略「${updatedPol.name}」第 2 道云仿真交互验收通过 (sim_verified ✓)，已解锁真机评测`,
-                  );
-                })
-                .catch(() => {
-                  /* 若策略尚未过第 1 道冒烟验签，仍保留基础遥操解锁 */
                 }),
             );
           }
@@ -239,16 +202,7 @@ export default function RemoteRoute({
     try {
       const sid = stationId || "station-g1-01";
       const useDevLive = Boolean(devRevision || initialDevRevisionId);
-      const attachedPolicy =
-        !useDevLive && selectedPolicyId
-          ? policies.find((p) => String(p.id) === selectedPolicyId) ?? null
-          : null;
-      const attachedSceneId =
-        !useDevLive && backend === "sim" && selectedSceneId ? Number(selectedSceneId) : null;
-      const simTier: "light" | "heavy" =
-        useDevLive || (attachedPolicy && !attachedPolicy.image_id.includes("onnx"))
-          ? "heavy"
-          : "light";
+      const simTier: "light" | "heavy" = useDevLive ? "heavy" : "light";
 
       let acquired: LeaseResponse;
       if (backend === "sim" && initialSessionId) {
@@ -262,8 +216,6 @@ export default function RemoteRoute({
               backend,
               station_id: sid,
               tier: simTier,
-              policy_artifact_id: attachedPolicy?.id ?? null,
-              scene_artifact_id: attachedSceneId,
               dev_revision_id: devRevision?.id ?? initialDevRevisionId ?? null,
             });
           }
@@ -272,8 +224,6 @@ export default function RemoteRoute({
             backend,
             station_id: sid,
             tier: simTier,
-            policy_artifact_id: attachedPolicy?.id ?? null,
-            scene_artifact_id: attachedSceneId,
             dev_revision_id: devRevision?.id ?? initialDevRevisionId ?? null,
           });
         }
@@ -282,8 +232,6 @@ export default function RemoteRoute({
           backend,
           station_id: sid,
           tier: backend === "sim" ? simTier : undefined,
-          policy_artifact_id: attachedPolicy?.id ?? null,
-          scene_artifact_id: attachedSceneId,
           dev_revision_id: devRevision?.id ?? initialDevRevisionId ?? null,
         });
       }
@@ -300,13 +248,11 @@ export default function RemoteRoute({
           since: Date.now(),
         },
         vla: {
-          attached: Boolean(useDevLive || attachedPolicy),
-          policyId: attachedPolicy?.id ?? null,
+          attached: useDevLive,
+          policyId: null,
           policyName: useDevLive
             ? `dev_live · ${devRevision?.container_id ?? ""} (${devRevision?.id ?? initialDevRevisionId})`
-            : attachedPolicy
-              ? `${attachedPolicy.name} (${attachedPolicy.version})`
-              : null,
+            : null,
           ready: false,
           active: false,
           prompt: "",
@@ -437,16 +383,10 @@ export default function RemoteRoute({
   };
 
   const currentStation = stations.find((s) => s.id === stationId) ?? stations[0];
-  const selectedPolicyObj = selectedPolicyId
-    ? policies.find((p) => String(p.id) === selectedPolicyId) ?? null
-    : null;
-  const hasVerifiedPolicyPassport = Boolean(
-    selectedPolicyObj?.verified && selectedPolicyObj?.sim_verified,
-  );
   const hasVerifiedDevLive = Boolean(devRevision?.check_passed && devRevision?.sim_verified);
   const isStationSimVerified = devRevision
     ? hasVerifiedDevLive
-    : simVerifiedLocal || Boolean(currentStation?.allocation?.simVerified) || hasVerifiedPolicyPassport;
+    : simVerifiedLocal || Boolean(currentStation?.allocation?.simVerified);
 
   const confirmDevRevisionSimVerified = async () => {
     if (!devRevision) return;
@@ -476,13 +416,10 @@ export default function RemoteRoute({
       return (
         <section className="panel">
           <div className="panel-head">
-            <span>启动云仿真会话（多用户并发池 · 支持 SONIC 遥操与 VLA 热切换）</span>
-            <Link className="btn" href="/m/assets" style={{ height: 24, fontSize: 11 }}>
-              上传策略 / 场景 →
-            </Link>
+            <span>启动云仿真</span>
           </div>
           <div className="panel-body">
-            {devRevision ? (
+            {devRevision && (
               <div
                 className="asset-busy"
                 style={{
@@ -510,69 +447,6 @@ export default function RemoteRoute({
                   </>
                 )}
               </div>
-            ) : (
-            <div
-              className="asset-busy"
-              style={{
-                marginBottom: 12,
-                borderColor: "#bfdbfe",
-                background: "#eff6ff",
-                color: "#1e40af",
-                lineHeight: 1.6,
-              }}
-            >
-              <b>使用说明：</b>
-              <br />
-              ① <b>不挂载策略与场景时</b>：默认使用 <b>平台内置 SONIC 策略 + 默认空地仿真场景</b>，可直接启动完成手柄遥操与 Sim-First 真机资格验收；
-              <br />
-              ② <b>如需测试自定义 VLA/WBC 策略或自定义桌面环境</b>：可在「资产与策略 → 云端开发容器」运行 <code>telehub sim</code> 直连，或在容器内运行 `telehub check / sim / real` 完成云仿真与真机测试。
-            </div>
-            )}
-
-            {!devRevision && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 12, marginTop: 8 }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                挂载云端策略包（可选 · 支持会话内 VLA 热切换）
-                <select
-                  className="input"
-                  value={selectedPolicyId}
-                  onChange={(e) => setSelectedPolicyId(e.target.value)}
-                >
-                  <option value="">默认：不挂载（平台内置 SONIC 手柄遥操 · 轻量档）</option>
-                  {policies.map((p) => (
-                    <option key={p.id} value={String(p.id)}>
-                      {p.name} ({p.version}) · {p.verified ? "✓ verified" : "待验签"} · {p.policy_mode}
-                    </option>
-                  ))}
-                </select>
-                {policies.length === 0 && (
-                  <span style={{ fontSize: 11, color: "var(--muted)" }}>
-                    当前账号暂无自定义策略包，默认使用内置 SONIC。
-                  </span>
-                )}
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                挂载云仿真环境场景包（可选）
-                <select
-                  className="input"
-                  value={selectedSceneId}
-                  onChange={(e) => setSelectedSceneId(e.target.value)}
-                >
-                  <option value="">默认：平台标准空地仿真场景</option>
-                  {scenes.map((sc) => (
-                    <option key={sc.id} value={String(sc.id)}>
-                      {sc.name} ({sc.robot_model})
-                    </option>
-                  ))}
-                </select>
-                {scenes.length === 0 && (
-                  <span style={{ fontSize: 11, color: "var(--muted)" }}>
-                    未上传自定义场景时默认加载平台标准空地环境。
-                  </span>
-                )}
-              </label>
-            </div>
             )}
 
             <div style={{ display: "flex", gap: 16, alignItems: "center", marginTop: 12, flexWrap: "wrap" }}>
@@ -587,7 +461,7 @@ export default function RemoteRoute({
                       className={sessionMode === m ? "active" : ""}
                       onClick={() => setSessionMode(m)}
                     >
-                      {m === "teleop" ? "遥操 (teleop)" : m === "auto" ? "自主站立 (auto)" : "只看 (observe)"}
+                      {m === "teleop" ? "遥操" : m === "auto" ? "自主站立" : "只看"}
                     </button>
                   ))}
                 </div>
@@ -603,7 +477,7 @@ export default function RemoteRoute({
                       className={profile === p ? "active" : ""}
                       onClick={() => setProfile(p)}
                     >
-                      {p === "safe" ? "稳健 (safe)" : "全动作 (full)"}
+                      {p === "safe" ? "稳健" : "全动作"}
                     </button>
                   ))}
                 </div>
@@ -615,7 +489,7 @@ export default function RemoteRoute({
                   checked={upperBodyPose === "relaxed"}
                   onChange={(e) => setUpperBodyPose(e.target.checked ? "relaxed" : "default")}
                 />
-                上肢防甩臂姿态 (relaxed)
+                防甩臂姿态
               </label>
 
               <label className="agree" style={{ marginTop: 14 }}>
@@ -624,7 +498,7 @@ export default function RemoteRoute({
                   checked={resetSim}
                   onChange={(e) => setResetSim(e.target.checked)}
                 />
-                建连前自动复位仿真机器人位姿 (reset_sim)
+                启动前复位仿真位姿
               </label>
             </div>
 
@@ -680,65 +554,20 @@ export default function RemoteRoute({
     }
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        {devRevision ? (
+        {devRevision && (
           <section className="panel">
             <div className="panel-head">
-              <span>真机挂载 · 开发容器直连版本 (dev_live · 实时指纹核验)</span>
-              <span className="chip ok">✓ 已过 check + sim_verified</span>
+              <span>开发容器直连版本</span>
+              <span className="chip ok">✓ check + sim_verified</span>
             </div>
             <div className="panel-body" style={{ fontSize: 12, lineHeight: 1.7 }}>
               <div>
-                容器 <code className="mono">{devRevision.container_id}</code> · 运行版本{" "}
-                <code className="mono">{devRevision.id}</code> · 活跃实例{" "}
+                容器 <code className="mono">{devRevision.container_id}</code> · 版本{" "}
+                <code className="mono">{devRevision.id}</code> · 实例{" "}
                 <code className="mono">{devRevision.service_instance_id ?? "—"}</code>
-              </div>
-              <div style={{ color: "var(--muted)" }}>
-                代码 <code className="mono">{devRevision.code_sha256.slice(0, 12)}</code> · 模型{" "}
-                <code className="mono">{devRevision.model_version}</code> · 依赖{" "}
-                <code className="mono">{devRevision.env_hash.slice(0, 12)}</code> · 场景{" "}
-                <code className="mono">{devRevision.scene_version}</code>
-              </div>
-              <div style={{ color: "var(--muted)", marginTop: 4 }}>
-                请在下方选择具体物理工位并点击启动；申请真机租约时平台将实时向 B 端探测该容器 <code>:6000/health</code> 核对指纹一致后放行。
               </div>
             </div>
           </section>
-        ) : (
-        <section className="panel">
-          <div className="panel-head">
-            <span>真机评测策略挂载（须同时通过 ① 冒烟 verified + ② 云仿真 sim_verified）</span>
-            <div className="sp">
-              <Link className="btn" href="/m/assets" style={{ height: 24, fontSize: 11 }}>
-                前往资产与策略库验签
-              </Link>
-            </div>
-          </div>
-          <div className="panel-body">
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, maxWidth: 540 }}>
-              选择挂载至真机工位的 VLA / WBC 策略包
-              <select
-                className="input"
-                value={selectedPolicyId}
-                onChange={(e) => setSelectedPolicyId(e.target.value)}
-              >
-                <option value="">不挂载自定义策略（纯 SONIC 手柄遥操）</option>
-                {policies.map((p) => {
-                  const canReal = p.verified && p.sim_verified;
-                  const tag = canReal
-                    ? "✓ 双验签通过 · 可上真机"
-                    : p.verified
-                      ? "仅过 ① 冒烟 · 待 ② 云仿真验收"
-                      : "未过 ① 冒烟验签";
-                  return (
-                    <option key={p.id} value={String(p.id)} disabled={!canReal}>
-                      {p.name} ({p.version}) · {tag}
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-          </div>
-        </section>
         )}
 
         <RealRental

@@ -2,9 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
-import { artifactsApi } from "@/lib/api/artifacts";
-import { devContainersApi } from "@/lib/api/devContainers";
+import { useCallback, useState } from "react";
 
 import { sandboxGuide } from "@/lib/sim/sandboxGuide";
 
@@ -221,8 +219,6 @@ telehub real
   },
 ];
 
-const ALL_IN_ONE_DOC = ADAPTER_SPECS.map((s) => s.aiDoc).join("\n\n---\n\n");
-
 function downloadMarkdown(filename: string, content: string) {
   const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -244,14 +240,13 @@ function resolveInitialSpec(tabParam: string | null): SpecId {
 }
 
 export default function PlatformGuideView() {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
   const searchParams = useSearchParams();
   const router = useRouter();
   const activeId = resolveInitialSpec(searchParams.get("tab"));
   const activeSpec = ADAPTER_SPECS.find((s) => s.id === activeId) ?? ADAPTER_SPECS[0];
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
   const [copyError, setCopyError] = useState<string>("");
 
   const handleCopy = useCallback(async (key: string, text: string) => {
@@ -298,6 +293,11 @@ export default function PlatformGuideView() {
   }, []);
 
   const selectSpec = (id: SpecId) => {
+    if (id === activeSpec.id) {
+      setCollapsed((v) => !v);
+      return;
+    }
+    setCollapsed(false);
     router.replace(`/m/guide?tab=${id}`, { scroll: false });
   };
 
@@ -305,46 +305,7 @@ export default function PlatformGuideView() {
     <div className="page" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       {/* Header */}
       <div className="page-head" style={{ marginBottom: 0 }}>
-        <div>
-          <h1>AI 适配契约与上传指南（v2.1）</h1>
-        </div>
-        <div className="sp">
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void handleCopy("all", ALL_IN_ONE_DOC)}
-          >
-            {copiedKey === "all" ? "已复制 ✓" : "复制全部"}
-          </button>
-          <a
-            href={mounted ? devContainersApi.aiAdapterPromptDownloadUrl() : undefined}
-            download="云端开发容器_AI代码适配提示词.md"
-            className="btn primary"
-          >
-            下载 AI 适配提示词 (.md)
-          </a>
-          <a
-            href={mounted ? artifactsApi.sdkDownloadUrl() : undefined}
-            download="tongrobot_vla_sdk.py"
-            className="btn"
-          >
-            下载 SDK 模板
-          </a>
-          <a
-            href={mounted ? devContainersApi.telehubCliDownloadUrl() : undefined}
-            download="telehub_cli.py"
-            className="btn"
-          >
-            下载 telehub CLI
-          </a>
-          <a
-            href={mounted ? devContainersApi.startHereDownloadUrl() : undefined}
-            download="START_HERE.md"
-            className="btn"
-          >
-            下载 START_HERE.md
-          </a>
-        </div>
+        <h1>AI 适配指南</h1>
       </div>
 
       {/* 1-Line Workflow Strip */}
@@ -411,14 +372,21 @@ export default function PlatformGuideView() {
                 transition: "all 0.15s ease",
               }}
             >
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: on ? "var(--accent-strong)" : "var(--text)",
-                }}
-              >
-                {spec.shortTitle}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 600,
+                    color: on ? "var(--accent-strong)" : "var(--text)",
+                  }}
+                >
+                  {spec.shortTitle}
+                </div>
+                {on && (
+                  <span style={{ fontSize: 10.5, color: "var(--muted)" }}>
+                    {collapsed ? "展开" : "收起"}
+                  </span>
+                )}
               </div>
               <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
                 {spec.uploadFormat}
@@ -429,7 +397,8 @@ export default function PlatformGuideView() {
       </div>
 
       {/* Active AI-Ready Spec Panel */}
-      <section
+      {!collapsed && (
+        <section
         style={{
           background: "var(--surface)",
           border: "1px solid var(--line)",
@@ -440,62 +409,38 @@ export default function PlatformGuideView() {
           flexDirection: "column",
         }}
       >
-        {/* Summary Bar */}
         <div
           style={{
-            padding: "12px 16px",
+            padding: "10px 16px",
             background: "var(--surface-2)",
             borderBottom: "1px solid var(--line)",
             display: "flex",
             flexWrap: "wrap",
             alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
+            justifyContent: "flex-end",
+            gap: 8,
           }}
         >
-          <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <b style={{ fontSize: 14 }}>{activeSpec.shortTitle}</b>
-              <span
-                className="mono"
-                style={{
-                  fontSize: 11,
-                  padding: "1px 8px",
-                  borderRadius: 999,
-                  background: "var(--info-soft)",
-                  border: "1px solid var(--info-line)",
-                  color: "var(--info)",
-                }}
-              >
-                适用页面 · {activeSpec.targetPage}
-              </span>
-            </div>
-            <div style={{ fontSize: 12, color: "var(--text-2)" }}>
-              <b>支持格式：</b>
-              {activeSpec.weightSupport}
-            </div>
-          </div>
-
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => void handleCopy(activeSpec.id, activeSpec.aiDoc)}
-            >
-              {copiedKey === activeSpec.id ? "已复制 ✓" : "复制"}
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => downloadMarkdown(activeSpec.filename, activeSpec.aiDoc)}
-            >
-              下载 .md
-            </button>
-            {activeSpec.id === "local-service" && <a className="btn" download href="/api/sandbox-sdk">下载 Python 示例</a>}
-            <Link href={activeSpec.targetHref} className="btn">
-              {activeSpec.id === "local-service" ? "去连接 →" : "去上传 →"}
-            </Link>
-          </div>
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => void handleCopy(activeSpec.id, activeSpec.aiDoc)}
+          >
+            {copiedKey === activeSpec.id ? "已复制" : "复制"}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => downloadMarkdown(activeSpec.filename, activeSpec.aiDoc)}
+          >
+            下载 .md
+          </button>
+          {activeSpec.id === "local-service" && (
+            <a className="btn" download href="/api/sandbox-sdk">下载 Python 示例</a>
+          )}
+          <Link href={activeSpec.targetHref} className="btn">
+            {activeSpec.id === "local-service" ? "去连接" : activeSpec.id === "cloud-dev" ? "去容器" : "去沙盒"}
+          </Link>
         </div>
 
         {/* Raw AI-Ready Markdown Prompt */}
@@ -516,35 +461,8 @@ export default function PlatformGuideView() {
           {activeSpec.aiDoc}
         </pre>
       </section>
+      )}
 
-      {/* Ultra-Compact Controls & Dev Container Footer Note */}
-      <div
-        style={{
-          background: "var(--surface)",
-          border: "1px solid var(--line)",
-          borderRadius: 12,
-          padding: "10px 14px",
-          display: "flex",
-          flexWrap: "wrap",
-          gap: "6px 18px",
-          fontSize: 11.5,
-          color: "var(--text-2)",
-        }}
-      >
-        <span>
-          <b style={{ color: "var(--text)" }}>20 GB+ VLA / pip 依赖：</b>
-          云端开发容器 → <code className="mono">telehub check</code> → <code className="mono">telehub sim</code> → <code className="mono">telehub real</code>
-        </span>
-        <span>
-          <b style={{ color: "var(--text)" }}>通用操控：</b>
-          <code className="mono">LB / Shift</code> 死人开关 ·{" "}
-          <code className="mono">WASD / 左摇杆</code> 移动 ·{" "}
-          <code className="mono">QE / 右摇杆</code> 转向 ·{" "}
-          <code className="mono">方向键 / 十字键</code> 右臂 ·{" "}
-          <code className="mono">Space / B</code> 挥手 ·{" "}
-          <code className="mono">Esc / LB+RB</code> 物理急停
-        </span>
-      </div>
     </div>
   );
 }

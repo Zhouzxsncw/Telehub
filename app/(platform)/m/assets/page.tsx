@@ -173,6 +173,7 @@ function ThumbPlaceholder({ kind }: { kind: AssetKind }) {
 
 export default function AssetsPage() {
   const [section, setSection] = useState<"dev" | "catalog" | "local">("dev");
+  const [devImage, setDevImage] = useState("");
   const [items, setItems] = useState<AssetItem[]>(builtinItems);
   const [tab, setTab] = useState<"all" | AssetKind>("all");
   const [activeTag, setActiveTag] = useState<string | null>(null);
@@ -331,7 +332,7 @@ export default function AssetsPage() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>资产与策略库</h1>
+        <h1>资产与策略</h1>
         <div className="sp">
           <Link className="btn" href="/m/sandbox">
             打开沙盒
@@ -371,9 +372,9 @@ export default function AssetsPage() {
       </div>
 
       {section === "dev" ? (
-        <DevContainerPanel />
+        <DevContainerPanel initialImage={devImage} />
       ) : section === "catalog" ? (
-        <CloudAssetsPanel />
+        <CloudAssetsPanel onUseImage={(id) => { setDevImage(id); setSection("dev"); }} />
       ) : (
         <>
           <div className="plaza-toolbar" style={{ marginBottom: 14 }}>

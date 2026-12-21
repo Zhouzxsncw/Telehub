@@ -18,9 +18,13 @@ export type CatalogImage = {
   role?: "route1_teleop" | "route2_base" | string;
   selectable?: boolean;
   size?: string;
+  compute?: string;
   python: string;
   packages: string[];
+  summary?: string;
   description: string;
+  excludes?: string[];
+  notes?: string[];
 };
 
 export type PlatformCatalog = {

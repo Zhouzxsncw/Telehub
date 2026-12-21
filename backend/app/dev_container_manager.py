@@ -449,7 +449,7 @@ class DevContainerManager:
             raise ResourceError(
                 403,
                 "DEV_GPU_DISABLED",
-                "开发容器默认 CPU-only（严禁抢占 4090 真机显存）；模型推理与验证请提交冻结至冒烟/云仿真池",
+                "开发容器默认 CPU-only（不占用 4090 真机显存）",
             )
 
         quota = self.get_quota_summary(user)

@@ -1,22 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  artifactsApi,
-  type PlatformCatalog,
-  type PolicyArtifact,
-  type PolicyMode,
-  type SceneArtifact,
-  type ValidationLogLine,
-  type ValidationReport,
-} from "@/lib/api/artifacts";
+import { useCallback, useEffect, useState } from "react";
+import { artifactsApi, type PlatformCatalog } from "@/lib/api/artifacts";
 import {
   devContainersApi,
   type DevContainerItem,
   type DevContainerQuota,
 } from "@/lib/api/devContainers";
-import LogTerminal from "./LogTerminal";
 import LargeFileUploader from "./LargeFileUploader";
 
 function formatGb(mb: number): string {
@@ -24,11 +15,10 @@ function formatGb(mb: number): string {
   return `${(mb / 1024).toFixed(1)} GB`;
 }
 
-export default function DevContainerPanel() {
+export default function DevContainerPanel({ initialImage }: { initialImage?: string } = {}) {
   const [catalog, setCatalog] = useState<PlatformCatalog | null>(null);
   const [containers, setContainers] = useState<DevContainerItem[]>([]);
   const [quota, setQuota] = useState<DevContainerQuota | null>(null);
-  const [scenes, setScenes] = useState<SceneArtifact[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -38,44 +28,24 @@ export default function DevContainerPanel() {
   // Create form
   const [cName, setCName] = useState("");
   const [cRobot, setCRobot] = useState("g1_dex3");
-  const [cImage, setCImage] = useState("mvp/g1-dev-base:1.0");
+  const [cImage, setCImage] = useState(initialImage || "mvp/g1-dev-base:1.0");
   const [cGpu, setCGpu] = useState(true);
 
-  // Active embedded IDE & freeze modal & large file uploader & destroy confirmation modal
   const [activeId, setActiveId] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [confirmDestroy, setConfirmDestroy] = useState<DevContainerItem | null>(null);
-  const [freezeOpen, setFreezeOpen] = useState(false);
-  const [fName, setFName] = useState("");
-  const [fVersion, setFVersion] = useState("v1.0.0");
-  const [fMode, setFMode] = useState<PolicyMode>("vla_with_sonic");
-  const [fEntrypoint, setFEntrypoint] = useState("main:ExampleMyVLAPolicy");
-  const [fSceneId, setFSceneId] = useState("");
-  const [freezing, setFreezing] = useState(false);
-
-  // Freeze -> smoke validation live terminal
-  const [frozenPolicy, setFrozenPolicy] = useState<PolicyArtifact | null>(null);
-  const [valJobId, setValJobId] = useState<string | null>(null);
-  const [valStatus, setValStatus] = useState<
-    "idle" | "queued" | "downloading" | "validating" | "passed" | "failed"
-  >("idle");
-  const [valLogs, setValLogs] = useState<ValidationLogLine[]>([]);
-  const [valReport, setValReport] = useState<ValidationReport | null>(null);
-  const closeWsRef = useRef<(() => void) | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [cat, res, scs] = await Promise.all([
+      const [cat, res] = await Promise.all([
         artifactsApi.catalog(),
         devContainersApi.list(),
-        artifactsApi.listScenes().catch(() => [] as SceneArtifact[]),
       ]);
       setCatalog(cat);
       setContainers(res.items);
       setQuota(res.quota);
-      setScenes(scs);
     } catch (err) {
       setError(
         err instanceof Error
@@ -88,10 +58,11 @@ export default function DevContainerPanel() {
   }, []);
 
   useEffect(() => {
+    if (initialImage) setCImage(initialImage);
+  }, [initialImage]);
+
+  useEffect(() => {
     void refresh();
-    return () => {
-      closeWsRef.current?.();
-    };
   }, [refresh]);
 
   const activeContainer =
@@ -125,9 +96,7 @@ export default function DevContainerPanel() {
       setQuota(res.quota);
       setCName("");
       setActiveId(res.container.id);
-      setNotice(
-        `容器 ${res.container.id} 已启动 · GPU ${res.container.gpu_enabled ? "已挂载" : "未挂载"} · 单卷上限 ${formatGb(res.container.disk_quota_mb)}`,
-      );
+      setNotice(`容器 ${res.container.id} 已启动${res.container.gpu_enabled ? " · GPU" : ""}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "启动开发容器失败");
     } finally {
@@ -183,49 +152,6 @@ export default function DevContainerPanel() {
     }
   };
 
-  const handleFreeze = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeContainer) return;
-    closeWsRef.current?.();
-    setFreezing(true);
-    setError("");
-    setNotice("");
-    setValLogs([]);
-    setValReport(null);
-    setValStatus("queued");
-
-    try {
-      const res = await devContainersApi.freeze(activeContainer.id, {
-        artifact_name: fName.trim() || `${activeContainer.name}-snapshot`,
-        version: fVersion.trim() || "v1.0.0",
-        policy_mode: fMode,
-        entrypoint: fEntrypoint.trim(),
-        scene_artifact_id: fSceneId ? Number(fSceneId) : null,
-        steps: 50,
-      });
-      setFreezeOpen(false);
-      setFrozenPolicy(res.policy);
-      setValJobId(res.job_id);
-      setNotice(`已冻结「${res.policy.name}」· SHA256 ${res.policy.sha256.slice(0, 12)}… · 冒烟验证中`);
-      closeWsRef.current = artifactsApi.openValidationWs(res.job_id, {
-        onLog: (log) => setValLogs((prev) => [...prev.slice(-299), log]),
-        onStatus: (st) => {
-          setValStatus(st.status);
-          if (st.report) setValReport(st.report);
-          if (st.status === "passed") {
-            setFrozenPolicy((prev) => (prev ? { ...prev, verified: true } : prev));
-          }
-        },
-        onError: (msg) => setError(msg),
-      });
-    } catch (err) {
-      setValStatus("failed");
-      setError(err instanceof Error ? err.message : "冻结并提交验证失败");
-    } finally {
-      setFreezing(false);
-    }
-  };
-
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       {/* Quota Summary Strip */}
@@ -244,35 +170,35 @@ export default function DevContainerPanel() {
           }}
         >
           <span>
-            <b>运行中：</b>
+            <b>运行</b>
             <span className="mono">
               {quota.user_running} / {quota.user_max_running}
             </span>
           </span>
           <span style={{ color: "var(--muted)" }}>·</span>
           <span>
-            <b>总容器数：</b>
+            <b>容器</b>
             <span className="mono">
               {quota.user_total} / {quota.user_max_total}
             </span>
           </span>
           <span style={{ color: "var(--muted)" }}>·</span>
           <span>
-            <b>全局并发：</b>
+            <b>全局</b>
             <span className="mono">
               {quota.global_running} / {quota.global_max_running}
             </span>
           </span>
           <span style={{ color: "var(--muted)" }}>·</span>
           <span>
-            <b>单卷上限：</b>
+            <b>单卷</b>
             <span className="mono">{formatGb(quota.disk_quota_mb)}</span>
           </span>
           <span
             className="chip"
             style={{ marginLeft: "auto", background: "var(--accent-soft)", color: "var(--accent-strong)" }}
           >
-            {quota.gpu_allowed ? "GPU 已开放" : "CPU-only"}
+            {quota.gpu_allowed ? "GPU 开放" : "CPU-only"}
           </span>
         </div>
       )}
@@ -325,55 +251,16 @@ export default function DevContainerPanel() {
 
       <div className="panel">
         <div className="panel-head" style={{ height: "auto", minHeight: 42, padding: "6px 12px", flexWrap: "wrap", gap: 6 }}>
-          <span>新建开发容器 · {formatGb(quota?.disk_quota_mb ?? 204800)} /workspace</span>
-          <div className="sp" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <a
-              className="btn primary"
-              style={{ height: 26, fontSize: 11.5 }}
+          <span>新建开发容器</span>
+          <div className="sp" style={{ display: "flex", gap: 6 }}>
+            <a className="btn primary" style={{ height: 26, fontSize: 11.5 }}
               href={devContainersApi.aiAdapterPromptDownloadUrl()}
-              download="云端开发容器_AI代码适配提示词.md"
-            >
+              download="云端开发容器_AI代码适配提示词.md">
               AI 适配提示词
             </a>
-            <a
-              className="btn"
-              style={{ height: 26, fontSize: 11.5 }}
-              href={devContainersApi.startHereDownloadUrl()}
-              download="START_HERE.md"
-            >
-              START_HERE.md
-            </a>
-            <a
-              className="btn"
-              style={{ height: 26, fontSize: 11.5 }}
-              href={devContainersApi.telehubCliDownloadUrl()}
-              download="telehub_cli.py"
-            >
-              telehub CLI
-            </a>
-            <a
-              className="btn"
-              style={{ height: 26, fontSize: 11.5 }}
-              href={artifactsApi.sdkDownloadUrl()}
-              download="tongrobot_vla_sdk.py"
-            >
-              SDK 模板
-            </a>
-            <Link
-              className="btn"
-              style={{ height: 26, fontSize: 11.5 }}
-              href="/m/guide?tab=cloud-dev"
-            >
+            <Link className="btn" style={{ height: 26, fontSize: 11.5 }} href="/m/guide?tab=cloud-dev">
               开发指南
             </Link>
-            <button
-              type="button"
-              className="btn"
-              style={{ height: 26, fontSize: 11.5 }}
-              onClick={() => void refresh()}
-            >
-              刷新
-            </button>
           </div>
         </div>
         <form
@@ -419,7 +306,7 @@ export default function DevContainerPanel() {
                 ]
               ).map((img) => (
                 <option key={img.id} value={img.id}>
-                  {img.label} ({img.id})
+                  {img.id}
                 </option>
               ))}
             </select>
@@ -466,9 +353,6 @@ export default function DevContainerPanel() {
             <span className="chip mono">
               磁盘 {formatGb(activeContainer.disk_used_mb)} / {formatGb(activeContainer.disk_quota_mb)}
             </span>
-            <span className="chip mono" style={{ background: "#ecfdf5", color: "#15803d", borderColor: "#86efac" }}>
-              telehub check → sim → real
-            </span>
             <div className="sp" style={{ flexWrap: "wrap" }}>
               <button
                 type="button"
@@ -477,32 +361,6 @@ export default function DevContainerPanel() {
                 onClick={() => setUploadOpen((v) => !v)}
               >
                 {uploadOpen ? "收起上传" : "大文件上传"}
-              </button>
-              {activeContainer.latest_revision?.sim_verified && (
-                <Link
-                  className="btn primary"
-                  style={{ height: 28, fontSize: 11.5 }}
-                  href={`/m/workspace?route=real&dev_rev=${encodeURIComponent(activeContainer.latest_revision.id)}`}
-                >
-                  真机选工位
-                </Link>
-              )}
-              <button
-                type="button"
-                className="btn"
-                style={{ height: 28, fontSize: 11.5 }}
-                disabled={activeContainer.disk_used_mb >= activeContainer.disk_quota_mb}
-                title={
-                  activeContainer.disk_used_mb >= activeContainer.disk_quota_mb
-                    ? "磁盘已满"
-                    : undefined
-                }
-                onClick={() => {
-                  setFName(fName || `${activeContainer.name}-v1`);
-                  setFreezeOpen((v) => !v);
-                }}
-              >
-                {freezeOpen ? "收起" : "归档冻结"}
               </button>
               <a
                 className="btn"
@@ -531,87 +389,6 @@ export default function DevContainerPanel() {
             />
           )}
 
-          {freezeOpen && (
-            <form
-              onSubmit={(e) => void handleFreeze(e)}
-              style={{
-                padding: 12,
-                borderBottom: "1px solid var(--line)",
-                background: "#f8fafc",
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                gap: 10,
-                alignItems: "end",
-              }}
-            >
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span>产物名称</span>
-                <input
-                  className="input"
-                  value={fName}
-                  onChange={(e) => setFName(e.target.value)}
-                  placeholder="cup-grasp-vla"
-                  required
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span>版本号</span>
-                <input
-                  className="input"
-                  value={fVersion}
-                  onChange={(e) => setFVersion(e.target.value)}
-                  placeholder="v1.0.0"
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span>控制模式</span>
-                <select
-                  className="input"
-                  value={fMode}
-                  onChange={(e) => setFMode(e.target.value as PolicyMode)}
-                >
-                  <option value="vla_with_sonic">A · VLA + SONIC</option>
-                  <option value="custom_wbc">B · 自定义 WBC</option>
-                  <option value="vla_with_custom_wbc">C · VLA + 自定义 WBC</option>
-                </select>
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span>入口类</span>
-                <input
-                  className="input mono"
-                  value={fEntrypoint}
-                  onChange={(e) => setFEntrypoint(e.target.value)}
-                  required
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span>挂载场景</span>
-                <select
-                  className="input"
-                  value={fSceneId}
-                  onChange={(e) => setFSceneId(e.target.value)}
-                >
-                  <option value="">平台默认场景</option>
-                  {scenes.map((sc) => (
-                    <option key={sc.id} value={String(sc.id)}>
-                      {sc.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <div>
-                <button
-                  type="submit"
-                  className="btn primary block"
-                  style={{ height: 34 }}
-                  disabled={freezing}
-                >
-                  {freezing ? "冻结中…" : "冻结并验证"}
-                </button>
-              </div>
-            </form>
-          )}
-
           <div style={{ height: 520, background: "#1e1e1e" }}>
             <iframe
               key={activeContainer.id}
@@ -624,51 +401,14 @@ export default function DevContainerPanel() {
         </div>
       )}
 
-      {valJobId && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <LogTerminal
-            title={`冻结快照冒烟验签终端 · ${frozenPolicy?.name ?? ""} (${valJobId})`}
-            status={valStatus}
-            logs={valLogs}
-            onClear={() => setValLogs([])}
-          />
-          {valReport && (
-            <div
-              className={valReport.passed ? "asset-busy" : "asset-error"}
-              style={
-                valReport.passed
-                  ? {
-                      borderColor: "#86efac",
-                      background: "#ecfdf5",
-                      color: "#15803d",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 10,
-                      flexWrap: "wrap",
-                    }
-                  : undefined
-              }
-            >
-              <span>
-                <b>{valReport.passed ? "冒烟验证通过" : "冒烟验证未通过"}</b> · {valReport.detail}
-              </span>
-              {valReport.passed && frozenPolicy && (
-                <Link
-                  className="btn primary"
-                  href={`/m/workspace?route=sim&policy=${frozenPolicy.id}`}
-                >
-                  云仿真验收
-                </Link>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       <div className="panel">
         <div className="panel-head">
           <span>我的开发容器 ({containers.length})</span>
+          <div className="sp">
+            <button type="button" className="btn" style={{ height: 26, fontSize: 11.5 }} onClick={() => void refresh()}>
+              刷新
+            </button>
+          </div>
         </div>
         <div className="panel-body">
           {loading ? (
@@ -717,7 +457,7 @@ export default function DevContainerPanel() {
                         <span className="chip">{c.gpu_enabled ? "GPU" : "CPU-only"}</span>
                       </div>
                       <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                        镜像: {c.base_image_id} · 网关路由: {c.route_path || `/dev-env/${c.id}/`}
+                        镜像: {c.base_image_id}
                       </div>
                       {/* 100 GB Disk Usage Bar */}
                       <div style={{ display: "flex", alignItems: "center", gap: 8, maxWidth: 360 }}>
@@ -783,8 +523,12 @@ export default function DevContainerPanel() {
                             <span className="dot" />
                             {c.latest_revision.sim_verified ? "② sim 通过" : "② 待云仿真"}
                           </span>
-                          <span className="mono" style={{ color: "var(--muted)" }}>
-                            code:{c.latest_revision.code_sha256.slice(0, 8)} · model:{c.latest_revision.model_version} · scene:{c.latest_revision.scene_version}
+                          <span
+                            className="mono"
+                            style={{ color: "var(--muted)" }}
+                            title={`code ${c.latest_revision.code_sha256} · model ${c.latest_revision.model_version} · scene ${c.latest_revision.scene_version}`}
+                          >
+                            指纹 {c.latest_revision.code_sha256.slice(0, 8)}
                           </span>
                           {c.latest_revision.sim_verified ? (
                             <Link
