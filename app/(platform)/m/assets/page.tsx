@@ -172,7 +172,7 @@ function ThumbPlaceholder({ kind }: { kind: AssetKind }) {
 }
 
 export default function AssetsPage() {
-  const [section, setSection] = useState<"policies" | "dev" | "scenes" | "catalog" | "local">("policies");
+  const [section, setSection] = useState<"dev" | "catalog" | "local">("dev");
   const [items, setItems] = useState<AssetItem[]>(builtinItems);
   const [tab, setTab] = useState<"all" | AssetKind>("all");
   const [activeTag, setActiveTag] = useState<string | null>(null);
@@ -354,9 +354,7 @@ export default function AssetsPage() {
       <div className="plaza-pills" style={{ marginBottom: 14 }}>
         {(
           [
-            { key: "policies", label: "云端策略包" },
             { key: "dev", label: "云端开发容器" },
-            { key: "scenes", label: "云端仿真场景" },
             { key: "catalog", label: "平台机型与基础镜像" },
             { key: "local", label: "本地 WASM 资产库" },
           ] as const
@@ -374,8 +372,8 @@ export default function AssetsPage() {
 
       {section === "dev" ? (
         <DevContainerPanel />
-      ) : section !== "local" ? (
-        <CloudAssetsPanel activeTab={section} />
+      ) : section === "catalog" ? (
+        <CloudAssetsPanel />
       ) : (
         <>
           <div className="plaza-toolbar" style={{ marginBottom: 14 }}>

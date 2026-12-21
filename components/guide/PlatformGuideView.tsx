@@ -8,7 +8,7 @@ import { devContainersApi } from "@/lib/api/devContainers";
 
 import { sandboxGuide } from "@/lib/sim/sandboxGuide";
 
-type SpecId = "local-service" | "local-policy" | "local-scene" | "cloud-policy" | "cloud-scene";
+type SpecId = "local-service" | "local-policy" | "local-scene" | "cloud-dev";
 
 interface AdapterSpec {
   id: SpecId;
@@ -61,7 +61,7 @@ torch.onnx.export(
     dynamic_axes={"obs": {0: "batch"}, "actions": {0: "batch"}},
 )
 \`\`\`
-> 提示：如果该 \`.pt\` 策略依赖复杂 PyTorch 算子不便转 ONNX，请改用「云端策略包 (BYOC)」直接上传 \`.pt\` 在云端 GPU 运行。
+> 提示：如果该 \`.pt\` 策略依赖复杂 PyTorch 算子不便转 ONNX，请改用「资产与策略 → 云端开发容器」在容器内直接运行 \`.pt\`。
 
 ## 3. 生成 \`deploy.yaml\`（以下两套 Schema 任选其一，平台自动识别）
 
@@ -137,13 +137,13 @@ my_local_scene.tar.gz
 2. 上传路径：网页左侧「资产与策略 → 本地 WASM 资产库」或「本地沙盒」内直接加载。`,
   },
   {
-    id: "cloud-policy",
-    shortTitle: "③ 云端开发容器（dev_live 推荐）/ BYOC 策略",
+    id: "cloud-dev",
+    shortTitle: "③ 云端开发容器（dev_live）",
     targetPage: "资产与策略 → 云端开发容器 (/m/assets)",
     targetHref: "/m/assets",
-    uploadFormat: "容器内 telehub check / sim / real（或小包 .tar.gz）",
-    weightSupport: "20 GB+ VLA 双模型 (.safetensors / .pt / .onnx / .engine)",
-    filename: "telehub_cloud_policy_adapter_prompt.md",
+    uploadFormat: "容器内 telehub check / sim / real",
+    weightSupport: "20 GB+ VLA 双模型、CUDA / PyTorch 环境",
+    filename: "telehub_cloud_dev_adapter_prompt.md",
     aiDoc: `# 任务：将我的 VLA / 自定义 WBC 代码适配到 TeleHub 云端开发容器（dev_live 直连模式）
 
 > 适用于 20 GB+ VLA 模型（如 3pkg Pick + Place 双模型常驻显存）或需要自建 CUDA / PyTorch 环境的项目。**无需 docker commit 冻结、无需重打包 20 GB 权重**，容器内直接 \`telehub check\` → \`telehub sim\` → \`telehub real\` 一键上仿真与真机。
@@ -217,41 +217,7 @@ telehub real
 
 > **真机安全红线**：云仿真通过后若修改了 \`/workspace/code\`、替换了 \`/workspace/models\`、重装了依赖或重启了推理服务，真机申请将被自动拦截（\`409 DEV_RUNTIME_MISMATCH\`），需重新运行 \`telehub check && telehub sim\` 后再上真机。
 
----
-
-## 附：轻量小包 BYOC 离线上传（可选，仅适合 ≤ 500 MB 无额外 pip 依赖的策略）
-可将 \`main.py + manifest.yaml + weights/\` 打包为 \`.tar.gz\` 上传至「资产与策略 → 云端策略包」，走传统的 ① 冒烟验签 (\`verified\`) → ② 云仿真 (\`sim_verified\`) → ③ 真机流程。`,
-  },
-  {
-    id: "cloud-scene",
-    shortTitle: "④ 云端仿真场景包 · BYOS",
-    targetPage: "资产与策略 → 云端仿真场景 (/m/assets)",
-    targetHref: "/m/assets",
-    uploadFormat: ".zip / .tar.gz / .tgz",
-    weightSupport: "纯环境 scene.xml + 网格/纹理（严禁含机器人本体）",
-    filename: "telehub_cloud_scene_adapter_prompt.md",
-    aiDoc: `# 任务：将我的任务环境打包为 TeleHub 云端仿真场景包（BYOS）
-
-请将我当前项目的仿真环境资产整理并打包为符合 TeleHub v2.1 BYOS 契约的压缩包：
-
-## 1. 目标产出
-- \`my_cloud_scene.tar.gz\`（或 \`.zip\`），目录结构：
-\`\`\`text
-my_cloud_scene.tar.gz
-├── scene.xml            # 纯环境 MJCF（桌椅、目标物体、地面、光照）
-├── assets/              # STL / OBJ 网格
-└── textures/            # PNG 纹理
-\`\`\`
-
-## 2. 必须遵守的 4 条红线
-1. **严禁包含机器人本体**：删除任何机器人 XML、关节与 \`<actuator>\`。云端启动时 B 端会自动 \`<include>\` 平台锁定的标准 G1 机器人模型，确保动力学一致。
-2. **建议标注出生点**：在 \`<worldbody>\` 中添加 \`<site name="robot_spawn" pos="0.0 0.0 0.80" size="0.02"/>\`。
-3. **全相对路径、无软链**：禁止绝对路径（\`/home/...\`、\`C:\\...\`）、禁止 \`../\` 路径穿越、禁止符号链接（symlink）。
-4. **仅作用于云仿真**：若不上传场景包，云端实验室默认使用平台标准空地场景。
-
-## 3. 打包与上传
-1. 打包：\`tar -czvf my_cloud_scene.tar.gz scene.xml assets/ textures/\`
-2. 上传路径：网页左侧「资产与策略 → 云端仿真场景」→ 上传后即可在「冒烟验签」与「云端实验室 → 云端仿真」中下拉选用。`,
+`,
   },
 ];
 
@@ -273,8 +239,7 @@ function resolveInitialSpec(tabParam: string | null): SpecId {
   if (tabParam === "local-service") return "local-service";
   if (tabParam === "local-policy" || tabParam === "local-wasm") return "local-policy";
   if (tabParam === "local-scene") return "local-scene";
-  if (tabParam === "cloud-policy") return "cloud-policy";
-  if (tabParam === "cloud-scene" || tabParam === "cloud-scene-dev") return "cloud-scene";
+  if (tabParam === "cloud-dev" || tabParam === "cloud-policy" || tabParam === "cloud-scene" || tabParam === "cloud-scene-dev") return "cloud-dev";
   return "local-policy";
 }
 
@@ -411,13 +376,11 @@ export default function PlatformGuideView() {
         }}
       >
         <span style={{ fontWeight: 600, color: "var(--accent-strong)" }}>流程：</span>
-        <span><b>1.</b> 本地练手</span>
+        <span><b>1.</b> 本地练手 / 云端开发容器</span>
         <span style={{ color: "var(--muted)" }}>→</span>
-        <span><b>2.</b> 打包上传</span>
+        <span><b>2.</b> 云仿真验收</span>
         <span style={{ color: "var(--muted)" }}>→</span>
-        <span><b>3.</b> 验签 + 云仿真</span>
-        <span style={{ color: "var(--muted)" }}>→</span>
-        <span><b>4.</b> 上真机</span>
+        <span><b>3.</b> 上真机</span>
       </div>
 
       {/* 4 Upload Spec Selector Cards */}

@@ -362,7 +362,7 @@ export default function DevContainerPanel() {
             <Link
               className="btn"
               style={{ height: 26, fontSize: 11.5 }}
-              href="/m/guide?tab=cloud-policy"
+              href="/m/guide?tab=cloud-dev"
             >
               开发指南
             </Link>

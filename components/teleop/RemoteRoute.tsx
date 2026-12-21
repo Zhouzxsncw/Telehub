@@ -525,7 +525,7 @@ export default function RemoteRoute({
               <br />
               ① <b>不挂载策略与场景时</b>：默认使用 <b>平台内置 SONIC 策略 + 默认空地仿真场景</b>，可直接启动完成手柄遥操与 Sim-First 真机资格验收；
               <br />
-              ② <b>如需测试自定义 VLA/WBC 策略或自定义桌面环境</b>：可在「资产与策略 → 云端开发容器」运行 <code>telehub sim</code> 直连，或上传 BYOC 压缩包后在此下拉挂载。
+              ② <b>如需测试自定义 VLA/WBC 策略或自定义桌面环境</b>：可在「资产与策略 → 云端开发容器」运行 <code>telehub sim</code> 直连，或在容器内运行 `telehub check / sim / real` 完成云仿真与真机测试。
             </div>
             )}
 

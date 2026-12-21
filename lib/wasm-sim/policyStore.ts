@@ -123,7 +123,7 @@ export async function parseLocalOnnxUpload(
       );
       if (hasTorchWeight) {
         throw new Error(
-          "检测到 PyTorch 权重（.pt/.pth/.safetensors），浏览器本地 WASM 沙盒仅支持 .onnx 推理。请前往「资产与策略 → 云端策略包」直接上传 .pt 在云端 GPU 运行，或在左侧「使用指南」复制 3 行脚本将 .pt 导出为 .onnx 后本地加载。",
+          "检测到 PyTorch 权重（.pt/.pth/.safetensors），浏览器本地 WASM 沙盒仅支持 .onnx 推理。请前往「资产与策略 → 云端开发容器」在容器内直接运行 .pt，或在左侧「使用指南」复制 3 行脚本将 .pt 导出为 .onnx 后本地加载。",
         );
       }
       throw new Error("压缩包中未找到 .onnx 模型文件。");
@@ -131,7 +131,7 @@ export async function parseLocalOnnxUpload(
     modelBytes = extracted[onnxEntry];
   } else if (/\.(?:pt|pth|ckpt|safetensors)$/i.test(lower)) {
     throw new Error(
-      "浏览器本地 WASM 沙盒仅支持 .onnx 格式（无法直接运行 PyTorch .pt/.pth 权重）。若要直接运行 .pt 格式 WBC/VLA，请打包为 .zip/.tar.gz 上传至「资产与策略 → 云端策略包」（云端 GPU 原生支持 .pt）；若需本地离线运行，请参考「使用指南」将 .pt 导出为 .onnx。",
+      "浏览器本地 WASM 沙盒仅支持 .onnx 格式（无法直接运行 PyTorch .pt/.pth 权重）。若要直接运行 .pt 格式 WBC/VLA，请使用「资产与策略 → 云端开发容器」（容器内 GPU 原生支持 .pt）；若需本地离线运行，请参考「使用指南」将 .pt 导出为 .onnx。",
     );
   } else {
     throw new Error("仅支持上传单个 .onnx 文件，或包含 .onnx + deploy.yaml 的 .zip / .tar.gz 包。");
